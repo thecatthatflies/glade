@@ -869,6 +869,12 @@ static WINAPI bool ov_get_cull_params(void *camera, bool stereo, uint8_t *moon, 
     uint8_t stock[STOCK_CULLPARAMS] __attribute__((aligned(16)));
     memset(stock, 0, sizeof stock);
     bool ok = real_get_cull_params(camera, stereo, stock, STOCK_CULLPARAMS);
+    if (tracing()) {
+        MAC(get_go, void *(*)(void *), "Component::get_gameObject");
+        char nm[96];
+        fprintf(stderr, "[trace %d] GetCullingParameters('%s') -> %d, noCullingMask %#x\n", g_frame, obj_name(get_go(camera), nm, sizeof nm), ok,
+                cam_get_no_cull(camera));
+    }
     if (size < MOON_RENDERER_CULLING + RENDERER_CULLING_LEN) {
         fprintf(stderr, "[moon] ScriptableCullingParameters is %d bytes, expected Moon's %d\n", size, MOON_RENDERER_CULLING + RENDERER_CULLING_LEN);
         return false;
@@ -879,6 +885,21 @@ static WINAPI bool ov_get_cull_params(void *camera, bool stereo, uint8_t *moon, 
     memcpy(moon + MOON_REST, stock + STOCK_REST, REST_LEN);
     return ok;
 }
+// main cull result -> its no-cull companion (see ov_cull), for this frame's DrawRenderers calls
+static struct { void *main, *all; int32_t mask; } no_cull_pairs[8];
+static int no_cull_next;
+static void no_cull_note(void *main, void *all, int32_t mask) {
+    if (!all) return;
+    no_cull_pairs[no_cull_next].main = main;
+    no_cull_pairs[no_cull_next].all = all;
+    no_cull_pairs[no_cull_next].mask = mask;
+    no_cull_next = (no_cull_next + 1) % 8;
+}
+static void *no_cull_for(void *main, int32_t layers) {
+    for (int i = 0; i < 8; i++)
+        if (no_cull_pairs[i].main == main && !(layers & ~no_cull_pairs[i].mask)) return no_cull_pairs[i].all;
+    return NULL;
+}
 static void (*real_cull)(void *, void *, void *);
 static WINAPI void ov_cull(uint8_t *moon_params, void *render_loop, uint8_t *moon_results) {
     uint8_t params[STOCK_CULLPARAMS] __attribute__((aligned(16)));
@@ -886,12 +907,38 @@ static WINAPI void ov_cull(uint8_t *moon_params, void *render_loop, uint8_t *moo
     int32_t *cull_flags = (int32_t *)(params + 0x1A4);   // stock m_CullingFlags
     if (tracing()) fprintf(stderr, "[trace %d] cull flags %#x planes %d mask %#x\n", g_frame, *cull_flags,
                            *(int32_t *)(params + 0xC0), *(int32_t *)(params + 0xC4));
+    if (tracing()) {                                     // LODParameters camera position, then the planes at 0x20
+        const float *cp = (const float *)(params + 4), *pl = (const float *)(params + 0x20);
+        fprintf(stderr, "[trace %d]   camera at (%g %g %g) ortho %d\n", g_frame, cp[0], cp[1], cp[2], *(int32_t *)params);
+        for (int k = 0; k < *(int32_t *)(params + 0xC0) && k < 10; k++)
+            fprintf(stderr, "[trace %d]   plane %d (%g %g %g) %g\n", g_frame, k, pl[4 * k], pl[4 * k + 1], pl[4 * k + 2], pl[4 * k + 3]);
+    }
     if (getenv("WISPS_NO_OCCLUSION")) *cull_flags &= ~2;   // debugging: CullFlag.OcclusionCull off
     void *results[5] = {
         *(void **)(moon_results + 0x00), *(void **)(moon_results + 0x08), *(void **)(moon_results + 0x10),
         *(void **)(moon_results + 0x28), *(void **)(moon_results + 0x30),
     };
+    // Moon's m_NoCullingMask: layers its culling never frustum-culls (the GUI layer, drawn later
+    // with the GUI camera's matrices). Stock culling knows no such thing, so cull those layers a
+    // second time with a frustum that holds everything; DrawRenderers calls limited to those layers
+    // get that result instead.
+    int32_t no_cull = *(int32_t *)(moon_params + MOON_NOCULL);
+    void *no_cull_result = NULL;
+    if (no_cull) {
+        uint8_t all[STOCK_CULLPARAMS] __attribute__((aligned(16)));
+        memcpy(all, params, sizeof all);
+        float *planes = (float *)(all + 0x20);        // six planes of a huge box, so nothing is culled
+        static const float box[6][4] = {{1, 0, 0, 1e9f}, {-1, 0, 0, 1e9f}, {0, 1, 0, 1e9f}, {0, -1, 0, 1e9f}, {0, 0, 1, 1e9f}, {0, 0, -1, 1e9f}};
+        memcpy(planes, box, sizeof box);
+        *(int32_t *)(all + 0xC0) = 6;                 // m_CullingPlaneCount
+        *(int32_t *)(all + 0xC4) = no_cull;           // m_CullingMask
+        *(int32_t *)(all + 0x1A4) &= ~2;              // no occlusion culling
+        void *r2[5] = {results[0], results[1], results[2], results[3], results[4]};
+        real_cull(all, render_loop, r2);               // first: the main cull below refills the light lists
+        no_cull_result = r2[3];
+    }
     real_cull(params, render_loop, results);
+    no_cull_note(results[3], no_cull_result, no_cull);
     memcpy(moon_results, results, 3 * sizeof(void *));
     *(void **)(moon_results + 0x28) = results[3];
     *(void **)(moon_results + 0x30) = results[4];
@@ -1219,6 +1266,32 @@ static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *
                         obj_name(get_go(mf), a1, sizeof a1), obj_name(mesh, a2, sizeof a2), mesh ? mesh_vc(mesh) : -1, bb[3], bb[4], bb[5]);
             }
         }
+        {                                        // every live camera
+            MAC(find_all, void *(*)(void *), "Object::FindObjectsOfType");
+            MAC(get_go, void *(*)(void *), "Component::get_gameObject");
+            MAC(get_tr, void *(*)(void *), "Component::get_transform");
+            MAC(tr_pos, void (*)(void *, float *), "Transform::get_position_Injected");
+            MAC(c_mask, int (*)(void *), "Camera::get_cullingMask");
+            MAC(c_depth, float (*)(void *), "Camera::get_depth");
+            MAC(c_ortho, u8 (*)(void *), "Camera::get_orthographic");
+            MAC(c_osize, float (*)(void *), "Camera::get_orthographicSize");
+            MAC(c_target, void *(*)(void *), "Camera::get_targetTexture");
+            MAC(b_enabled, u8 (*)(void *), "Behaviour::get_enabled");
+            MAC(b_active, u8 (*)(void *), "Behaviour::get_isActiveAndEnabled");
+            void *type = type_object("UnityEngine.CoreModule", "UnityEngine", "Camera");
+            uint8_t *arr = type ? find_all(type) : NULL;
+            size_t len = arr ? *(size_t *)(arr + 24) : 0;
+            for (size_t i = 0; i < len; i++) {
+                void *c = *(void **)(arr + 32 + 8 * i);
+                float pos[3] = {0};
+                tr_pos(get_tr(c), pos);
+                char nm[96], tn[96];
+                void *tt = c_target(c);
+                fprintf(stderr, "[trace %d] camera '%s' enabled %d active %d mask %#x depth %g ortho %d size %g at (%g %g %g) target %s\n",
+                        g_frame, obj_name(get_go(c), nm, sizeof nm), b_enabled(c), b_active(c), c_mask(c), c_depth(c), c_ortho(c), c_osize(c),
+                        pos[0], pos[1], pos[2], tt ? obj_name(tt, tn, sizeof tn) : "screen");
+            }
+        }
         if (getenv("WISPS_TRACE_PARTICLES")) {   // every live particle system: playback state
             MAC(find_all, void *(*)(void *), "Object::FindObjectsOfType");
             MAC(get_go, void *(*)(void *), "Component::get_gameObject");
@@ -1260,6 +1333,8 @@ static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *
                 passes[0], passes[1], passes[2], *(const int32_t *)((const uint8_t *)draw + 0x124),
                 *(const int32_t *)((const uint8_t *)draw + 0x130));
     }
+    void *all = no_cull_for(*(void **)filter, ((const int32_t *)fsettings)[2]);   // FilterRenderersSettings.layerMask
+    if (all) filter = &all;                    // FilterResults: a single native pointer
     real_draw_renderers(ctx, filter, draw, fsettings);
 }
 static void (*real_exec_cb)(void *, void *, bool);
@@ -1334,7 +1409,9 @@ void *moon_wrap_icall(const char *name, void *mac_fn) {
     TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::Internal_DrawMesh_Injected", real_cb_draw_mesh, tr_cb_draw_mesh)
     TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::Internal_DrawProcedural_Injected", real_cb_draw_proc, tr_cb_draw_proc)
     TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::SetRenderTargetSingle_Internal_Injected", real_cb_set_rt, tr_cb_set_rt)
-    TRACE_WRAP("UnityEngine.Experimental.Rendering.ScriptableRenderContext::DrawRenderers_Internal_Injected", real_draw_renderers, tr_draw_renderers)
+    if (!strcmp(name, "UnityEngine.Experimental.Rendering.ScriptableRenderContext::DrawRenderers_Internal_Injected")) {
+        real_draw_renderers = mac_fn; return (void *)tr_draw_renderers;   // always: no-cull layers (ov_cull)
+    }
     TRACE_WRAP("UnityEngine.Experimental.Rendering.ScriptableRenderContext::ExecuteCommandBuffer_Internal_Injected", real_exec_cb, tr_exec_cb)
     if (!strcmp(name, "UnityEngine.RenderTexture::Internal_Create")) { real_rt_create = mac_fn; return (void *)ov_rt_create; }
     if (!strcmp(name, "UnityEngine.Rendering.CommandBuffer::ClearRenderTarget_Injected")) {
