@@ -36,6 +36,42 @@ def _var_size(v):
     return 16 * regs * (n - 1) + elem
 
 
+PAD_PREFIX = "_wisps_pad"
+
+
+def padded(cb):
+    """The buffer's variables with padding variables in the gaps.
+
+    Unity's reflection lists only the variables a program uses, at their real offsets in a buffer
+    that also holds unused ones. HLSLcc declares Metal structs member by member without honouring
+    offsets, so without padding every variable after a gap would be read from the wrong place.
+    Gaps are filled with floats up to the next 16-byte register and float4 arrays for whole
+    registers. A float3 takes 16 bytes in Metal, so it counts as a full register when the next
+    variable starts in a later one."""
+    out, cur = [], 0
+
+    def pad(at, end):
+        while at < end and at % 16:
+            out.append(Var(f"{PAD_PREFIX}{at}", 0, 1, 1, False, 0, at)); at += 4
+        if end - at >= 16:
+            n = (end - at) // 16
+            out.append(Var(f"{PAD_PREFIX}{at}", 0, 1, 4, False, n if n > 1 else 0, at)); at += 16 * n
+        while at < end:
+            out.append(Var(f"{PAD_PREFIX}{at}", 0, 1, 1, False, 0, at)); at += 4
+
+    vs = sorted(cb.vars, key=lambda v: v.offset)
+    for k, v in enumerate(vs):
+        if v.offset > cur:
+            pad(cur, v.offset)
+        out.append(v)
+        end = v.offset + (getattr(v, "size", None) or _var_size(v))
+        nxt = vs[k + 1].offset if k + 1 < len(vs) else cb.size
+        if not v.is_matrix and v.cols == 3 and not v.array_size and nxt >= v.offset + 16:
+            end = v.offset + 16
+        cur = max(cur, end)
+    return out
+
+
 def build_rdef(sub, shader_version, extra_bindings=(), bind_info=()):
     """shader_version: the SHDR/SHEX version token (program type and model).
     extra_bindings: more resource bindings as (name, type, return, dim, samples, bind, count,
@@ -70,7 +106,7 @@ def build_rdef(sub, shader_version, extra_bindings=(), bind_info=()):
         bindings.append((r.name, SIT_CBUFFER, 0, 0, 0, r.bind_point, 1, 0))
 
     # Only buffers that have a binding are visible to the shader; keep RDEF order = binding order.
-    cb_list = [cbs[r.name] for r in cb_res if r.name in cbs]
+    cb_list = [ConstantBuffer(cbs[r.name].name, cbs[r.name].size, padded(cbs[r.name])) for r in cb_res if r.name in cbs]
     cb_types = [0] * len(cb_list)
     for name, stride in bind_info:
         el = Var("$Element", 5, 1, 1, False, stride // 4, 0)

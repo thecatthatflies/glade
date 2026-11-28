@@ -25,7 +25,7 @@ sys.path.insert(0, HERE)
 import extract_dxbc  # noqa: E402
 from parsedform import parse_shader  # noqa: E402
 from parsedform_write import write_shader  # noqa: E402
-from rdef import build_rdef, shader_version_token, with_rdef  # noqa: E402
+from rdef import PAD_PREFIX, build_rdef, shader_version_token, with_rdef  # noqa: E402
 from subprogram import parse_entry  # noqa: E402
 from unityserialized import SerializedFile  # noqa: E402
 
@@ -70,6 +70,8 @@ def convert_entry(dxbc_entry_bytes):
         if r.returncode != 0:
             return None
         src, refl = open(o).read(), json.load(open(o + ".json"))
+    for cb in refl["cbuffers"]:       # padding (rdef.padded) is only for the struct layout
+        cb["vars"] = [v for v in cb["vars"] if not v["name"].startswith(PAD_PREFIX)]
     # Standalone samplers (Unity's inline sampler states, kind 4) have no reflection callback: find
     # the Metal slot HLSLcc gave each one in the source, and keep its packed sampler state.
     slots = {m.group(1): int(m.group(2)) for m in re.finditer(r"sampler\s+(\w+)\s*\[\[\s*sampler\s*\((\d+)\)\s*\]\]", src)}

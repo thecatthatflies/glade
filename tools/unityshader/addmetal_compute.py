@@ -155,7 +155,7 @@ def metal_cbuffers(variant, refls):
             types = {p["name"].decode(): p["type"] for p in src["params"]} if src else {}
             params = [{"name": v["name"].encode(), "type": types.get(v["name"], 0), "offset": v["offset"],
                        "arraySize": v["array"], "rowCount": v["rows"], "colCount": v["cols"]}
-                      for v in cb["vars"]]
+                      for v in cb["vars"] if not v["name"].startswith(rdef.PAD_PREFIX)]
             out[cb["name"]] = {"name": cb["name"].encode(), "byteSize": cb["size"], "params": params}
     return list(out.values())
 
