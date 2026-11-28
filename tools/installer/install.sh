@@ -41,16 +41,16 @@ APP_DIR="${GLADE_APP_DIR:-$HOME/Applications}"
 LOG="$WORK/install.log"
 
 step() { printf '\n==> %s\n' "$*"; }
-fail() { printf '\nInstall stopped: %s\n' "$*" >&2; exit 1; }
+fail() { printf '\ninstall stopped: %s\n' "$*" >&2; exit 1; }
 
 # ---- 1. tools -----------------------------------------------------------------------------
-step "Checking the tools this needs"
-xcode-select -p >/dev/null 2>&1 || fail "the Command Line Tools are missing. Run: xcode-select --install"
+step "checking the tools this needs"
+xcode-select -p >/dev/null 2>&1 || fail "the command line tools are missing. run: xcode-select --install"
 for t in clang clang++ git python3 pkgutil cpio shasum curl codesign; do
-  command -v "$t" >/dev/null || fail "$t is missing (it comes with macOS or the Command Line Tools)"
+  command -v "$t" >/dev/null || fail "$t is missing (it comes with macos or the command line tools)"
 done
 if [ "$(uname -m)" = arm64 ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
-  fail "Rosetta 2 is needed. Run: softwareupdate --install-rosetta"
+  fail "rosetta 2 is needed. run: softwareupdate --install-rosetta"
 fi
 
 # ---- 2. the game --------------------------------------------------------------------------
@@ -60,8 +60,8 @@ if [ -z "$GAME" ]; then
     [ -f "$g/GameAssembly.dll" ] && GAME="$g" && break
   done
 fi
-[ -n "$GAME" ] || fail "where is your copy of the game? Pass its folder: install.sh /path/to/game"
-step "Checking your copy of the game in $GAME"
+[ -n "$GAME" ] || fail "where is your copy of the game? pass its folder: install.sh /path/to/game"
+step "checking your copy of the game in $GAME"
 python3 "$SRC/tools/check_game.py" "$GAME" || fail "this copy of the game isn't supported (see above)"
 
 mkdir -p "$WORK"
@@ -69,7 +69,7 @@ mkdir -p "$WORK"
 echo "log: $LOG"
 
 # ---- work tree: this project's sources ------------------------------------------------------
-step "Copying the port's sources into $WORK/src"
+step "copying the port's sources into $WORK/src"
 mkdir -p "$WORK/src"
 rsync -a --delete --exclude .git --exclude build --exclude 'tools/unity' --exclude 'tools/dl' \
   --exclude 'tools/HLSLcc' --exclude analysis --exclude research --exclude game-files \
@@ -83,14 +83,14 @@ fetch_pkg() {   # name sha256 url-path
   mkdir -p "$WORK/dl"
   if [ -n "${GLADE_UNITY_PKGS:-}" ] && [ -f "$GLADE_UNITY_PKGS/$name" ]; then f="$GLADE_UNITY_PKGS/$name"; fi
   if [ ! -f "$f" ] || [ "$(shasum -a 256 "$f" | cut -d' ' -f1)" != "$sum" ]; then
-    echo "downloading $name from Unity ($UNITY_BASE/$path)"
+    echo "downloading $name from unity ($UNITY_BASE/$path)"
     curl -fL --progress-bar -o "$WORK/dl/$name.part" "$UNITY_BASE/$path" || fail "could not download $name"
     mv "$WORK/dl/$name.part" "$WORK/dl/$name"; f="$WORK/dl/$name"
   fi
-  [ "$(shasum -a 256 "$f" | cut -d' ' -f1)" = "$sum" ] || fail "$name doesn't match Unity's published file"
+  [ "$(shasum -a 256 "$f" | cut -d' ' -f1)" = "$sum" ] || fail "$name doesn't match unity's published file"
   PKG_FILE="$f"
 }
-step "Getting Unity $UNITY_VERSION's Mac player (from Unity's servers)"
+step "getting unity $UNITY_VERSION's mac player (from unity's servers)"
 if [ ! -d tools/unity/mac-il2cpp/TargetSupport.pkg.tmp ]; then
   fetch_pkg "$IL2CPP_PKG" "$IL2CPP_SHA256" "MacEditorTargetInstaller/$IL2CPP_PKG"
   rm -rf tools/unity/mac-il2cpp; mkdir -p tools/unity
@@ -105,17 +105,17 @@ if [ ! -f "$LIBIL2CPP/il2cpp-api-types.h" ]; then
   mkdir -p tools/unity/editor/pkg/Unity.pkg.tmp
   (cd tools/unity/editor/pkg/Unity.pkg.tmp && gunzip -dc "$tmp/Unity.pkg.tmp/Payload" | cpio -i -d --quiet '*Unity.app/Contents/il2cpp/libil2cpp/*')
   rm -rf "$tmp"
-  [ -f "$LIBIL2CPP/il2cpp-api-types.h" ] || fail "the IL2CPP headers weren't in $EDITOR_PKG"
+  [ -f "$LIBIL2CPP/il2cpp-api-types.h" ] || fail "the il2cpp headers weren't in $EDITOR_PKG"
 fi
 
 # ---- 4. HLSLcc and the shader translator ----------------------------------------------------
-step "Building the shader translator (Unity's HLSLcc)"
+step "building the shader translator (unity's HLSLcc)"
 if [ ! -x tools/dxbc2metal/dxbc2metal ]; then
   if [ -n "${GLADE_HLSLCC_SRC:-}" ]; then
     rm -rf tools/HLSLcc; cp -R "$GLADE_HLSLCC_SRC" tools/HLSLcc; rm -rf tools/HLSLcc/build
   else
     rm -rf tools/HLSLcc
-    git clone -q "$HLSLCC_REPO" tools/HLSLcc >>"$LOG" 2>&1 || fail "could not get HLSLcc from GitHub"
+    git clone -q "$HLSLCC_REPO" tools/HLSLcc >>"$LOG" 2>&1 || fail "could not get HLSLcc from github"
     git -C tools/HLSLcc checkout -q "$HLSLCC_COMMIT" >>"$LOG" 2>&1 || fail "HLSLcc commit $HLSLCC_COMMIT not found"
     git -C tools/HLSLcc apply ../patches/hlslcc-metal-matrix-array-index.patch || fail "could not patch HLSLcc"
   fi
@@ -134,7 +134,7 @@ fi
 { tools/dxbc2metal/dxbc2metal 2>&1 || true; } | grep -qi "usage" || fail "the shader translator doesn't run (see $LOG)"
 
 # ---- 5. shaders and data --------------------------------------------------------------------
-step "Translating the game's shaders to Metal (a few minutes)"
+step "translating the game's shaders to metal (a few minutes)"
 export GLADE_GAME_DIR="$GAME"
 tools/unityshader/addmetal_all.sh "$GAME/oriandthewillofthewisps-pc_Data" "$(sysctl -n hw.ncpu)" >>"$LOG" 2>&1 || true
 if grep -q "^FAILED" build/metal-data/log.txt 2>/dev/null || [ "$(grep -c "HLSLcc failed" build/metal-data/log.txt 2>/dev/null || true)" -gt 50 ]; then
@@ -143,7 +143,7 @@ fi
 
 # ---- 6. the app -----------------------------------------------------------------------------
 APP="$APP_DIR/$APP_NAME"
-step "Building the app"
+step "building the app"
 export GLADE_APP="$APP"
 if [ ! -f build/icall_sigs.txt ]; then
   # First pass: the bridge reads the engine calls' signatures from the game's own metadata.
@@ -154,6 +154,6 @@ if [ ! -f build/icall_sigs.txt ]; then
 fi
 tools/make_app.sh nondevelopment >>"$LOG" 2>&1 || fail "could not build the app (see $LOG)"
 
-step "Done"
-echo "Installed: $APP"
-echo "Saves and settings: ~/Library/Application Support/Glade"
+step "done"
+echo "installed: $APP"
+echo "saves and settings: ~/Library/Application Support/Glade"
