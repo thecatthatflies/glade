@@ -47,6 +47,10 @@ static size_t utf8_to_utf16(const char *s, WCHAR *out, size_t cap) {
 }
 
 const pe_image *shims_image(void) { return self_img; }
+const pe_image *shims_module_for(uint64_t addr) {
+    if (self_img && addr >= (uint64_t)self_img->base && addr < (uint64_t)self_img->base + self_img->size) return self_img;
+    return plugins_module_for(addr);
+}
 
 void shims_set_module(const pe_image *img, const char *path) {
     self_img = img;
@@ -168,23 +172,35 @@ static WINAPI void *s_GetModuleHandleW(const WCHAR *name) {
     char n[64] = {0}; for (int i = 0; i < 63 && name[i]; i++) n[i] = (char)name[i];
     if (!strncasecmp(n, "kernel32", 8) || !strncasecmp(n, "ntdll", 5) || !strncasecmp(n, "kernelbase", 10))
         return (void *)(intptr_t)0x7FF00000;   // fake handle; GetProcAddress on it looks up shims
+    void *plugin = plugins_handle_by_name(n);
+    if (plugin) return plugin;
     set_last_error(126);
     return NULL;
 }
 static WINAPI BOOL s_GetModuleHandleExW(DWORD flags, const WCHAR *name, void **out) {
     // Flag 4 = FROM_ADDRESS: return the module containing that address.
-    *out = (flags & 4) ? (self_img ? self_img->base : NULL) : s_GetModuleHandleW(name);
+    if (flags & 4) {
+        const pe_image *m = shims_module_for((uint64_t)(uintptr_t)name);
+        *out = m ? m->base : (self_img ? self_img->base : NULL);
+    } else *out = s_GetModuleHandleW(name);
     return *out != NULL;
 }
 static WINAPI DWORD s_GetModuleFileNameW(void *mod, WCHAR *buf, DWORD size) {
-    (void)mod; size_t n = 0; while (self_path_w[n]) n++;
+    const WCHAR *path = plugins_path_w(mod);
+    if (!path) path = self_path_w;
+    size_t n = 0; while (path[n]) n++;
     if (!size) return 0;
     size_t c = n < size - 1 ? n : size - 1;
-    memcpy(buf, self_path_w, c * 2); buf[c] = 0;
+    memcpy(buf, path, c * 2); buf[c] = 0;
     if (n >= size) { set_last_error(122); return size; }
     return (DWORD)n;
 }
 WINAPI DWORD s_GetModuleFileNameW_export(void *mod, WCHAR *buf, DWORD size) { return s_GetModuleFileNameW(mod, buf, size); }
+static WINAPI BOOL s_GetModuleHandleExA(DWORD flags, const char *name, void **out) {
+    if (flags & 4) return s_GetModuleHandleExW(flags, (const WCHAR *)name, out);    // an address
+    WCHAR w[512]; utf8_to_utf16(name ? name : "", w, 512);
+    return s_GetModuleHandleExW(flags, name ? w : NULL, out);
+}
 // ---- game plugin stand-ins --------------------------------------------------------------
 // Windows plugins the game P/Invokes (Wwise, Xbox GDK, video, Chromium...) can't load on Mac.
 // LoadLibrary returns a stand-in module; every function looked up on it is a shared stub that
@@ -224,6 +240,9 @@ static int is_plugin_handle(void *mod) {
 static WINAPI void *s_GetProcAddress(void *mod, const char *name) {
     if ((uintptr_t)name < 0x10000) { set_last_error(127); return NULL; }   // by ordinal
     if (self_img && mod == self_img->base) return pe_export(self_img, name);
+    int real;
+    void *fn = plugins_export(mod, name, &real);
+    if (real) { if (!fn) set_last_error(127); return fn; }
     if (is_plugin_handle(mod)) return plugin_proc(mod, name);
     for (const pe_shim *s = win32_shims; s->name; s++) if (!strcmp(s->name, name)) return s->fn;
     fprintf(stderr, "[shim] GetProcAddress(%s) -> NULL\n", name);
@@ -241,9 +260,13 @@ static WINAPI void *s_LoadLibraryExW(const WCHAR *name, void *file, DWORD flags)
     for (int i = 0; ours[i]; i++) if (!strncasecmp(n, ours[i], strlen(ours[i]))) is_ours = 1;
     if (is_ours)
         return (void *)(intptr_t)0x7FF00000;
-    // Anything else is a game plugin: hand back a stand-in (see plugin_handle).
+    // Anything else is a game plugin: loaded for real if it can run as is (plugins.c), else a
+    // stand-in (see plugin_handle).
     const char *base = strrchr(n, '\\'); base = base ? base + 1 : n;
     const char *slash = strrchr(base, '/'); base = slash ? slash + 1 : base;
+    void *real = plugins_load(base);
+    if (real == (void *)-1) { set_last_error(126); return NULL; }   // "not installed"
+    if (real) return real;
     void *h = plugin_handle(base);
     if (h) return h;
     fprintf(stderr, "[shim] LoadLibrary(%s) -> NULL (too many plugins)\n", n);
@@ -251,6 +274,17 @@ static WINAPI void *s_LoadLibraryExW(const WCHAR *name, void *file, DWORD flags)
     return NULL;
 }
 static WINAPI void *s_LoadLibraryW(const WCHAR *name) { return s_LoadLibraryExW(name, NULL, 0); }
+static void a_to_w(const char *a, WCHAR *w, size_t n) { utf8_to_utf16(a ? a : "", w, n); }
+static WINAPI void *s_LoadLibraryA(const char *name) { WCHAR w[512]; a_to_w(name, w, 512); return s_LoadLibraryExW(w, NULL, 0); }
+static WINAPI BOOL s_GetModuleHandleExA(DWORD flags, const char *name, void **out);
+static WINAPI DWORD s_GetModuleFileNameA(void *mod, char *buf, DWORD size) {
+    WCHAR w[1024]; DWORD n = s_GetModuleFileNameW(mod, w, 1024);
+    if (!size) return 0;
+    DWORD i = 0;
+    for (; i < n && i + 1 < size; i++) buf[i] = (char)w[i];
+    buf[i] = 0;
+    return i;
+}
 static WINAPI BOOL s_FreeLibrary(void *m) { (void)m; return TRUE; }
 
 // ---- startup info, command line, environment --------------------------------------
@@ -457,6 +491,11 @@ extern WINAPI void s_RtlLookupFunctionEntry(void);
 extern WINAPI void s_RtlVirtualUnwind(void);
 extern WINAPI void s_RtlPcToFileHeader(void);
 
+extern WINAPI void s_SetupDiGetClassDevsW(void), s_SetupDi_false(void), s_SetupDiDestroyDeviceInfoList(void);
+extern WINAPI void s_RegisterDeviceNotificationW(void), s_UnregisterDeviceNotification(void), s_CallWindowProcW(void);
+extern WINAPI void s_PropVariantClear(void), s_SetThreadAffinityMask(void), s_UnhandledExceptionFilter(void), s_CoCreateInstance(void);
+extern WINAPI void s_VerSetConditionMask(void), s_VerifyVersionInfoW(void), s_InterlockedFlushSList(void);
+extern WINAPI void s_FindFirstFileExA(void), s_FindNextFileA(void), s_GetFileAttributesW(void), s_GetFileSize(void);
 #define S(dll, fn) {dll, #fn, (void *)s_##fn}
 #define K(fn) S("KERNEL32.dll", fn)
 const pe_shim win32_shims[] = {
@@ -534,6 +573,15 @@ const pe_shim win32_shims[] = {
     {"OLEAUT32.dll", "#4", (void *)s_SysAllocStringLen},
     {"OLEAUT32.dll", "#6", (void *)s_SysFreeString},
     {"OLEAUT32.dll", "#7", (void *)s_SysStringLen},
+    K(LoadLibraryA), K(GetModuleFileNameA), K(GetModuleHandleExA),
+    K(SetThreadAffinityMask), K(UnhandledExceptionFilter), K(VerSetConditionMask), K(VerifyVersionInfoW),
+    K(InterlockedFlushSList), K(FindFirstFileExA), K(FindNextFileA), K(GetFileAttributesW), K(GetFileSize),
+    S("SETUPAPI.dll", SetupDiGetClassDevsW), S("SETUPAPI.dll", SetupDiDestroyDeviceInfoList),
+    {"SETUPAPI.dll", "SetupDiEnumDeviceInterfaces", (void *)s_SetupDi_false},
+    {"SETUPAPI.dll", "SetupDiGetDeviceInterfaceDetailW", (void *)s_SetupDi_false},
+    {"SETUPAPI.dll", "SetupDiGetDeviceInstanceIdW", (void *)s_SetupDi_false},
+    S("USER32.dll", RegisterDeviceNotificationW), S("USER32.dll", UnregisterDeviceNotification),
+    S("USER32.dll", CallWindowProcW), S("ole32.dll", PropVariantClear), S("ole32.dll", CoCreateInstance),
     K(RaiseException), K(RtlCaptureStackBackTrace), K(RtlCaptureContext), K(RtlUnwindEx), K(RtlUnwind),
     K(RtlLookupFunctionEntry), K(RtlVirtualUnwind), K(RtlPcToFileHeader),
     {0},

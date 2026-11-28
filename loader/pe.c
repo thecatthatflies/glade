@@ -52,6 +52,7 @@ static void *make_stub(const char *dll, const char *name) {
         if (stub_page == MAP_FAILED) { perror("mmap stubs"); exit(1); }
     }
     if (stub_count >= MAX_STUBS) { fprintf(stderr, "[pe] too many stubs\n"); exit(1); }
+    mprotect(stub_page, MAX_STUBS * STUB_STRIDE, PROT_READ | PROT_WRITE);   // sealed after each load
     char *label = malloc(strlen(dll) + strlen(name) + 2);
     sprintf(label, "%s!%s", dll, name);
     int i = stub_count++;

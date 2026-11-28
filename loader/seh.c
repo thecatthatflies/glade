@@ -66,6 +66,7 @@ enum { UNW_EHANDLER = 1, UNW_UHANDLER = 2, UNW_CHAININFO = 4 };
 #define CXX_EXCEPTION 0xE06D7363u
 
 extern const pe_image *shims_image(void);
+extern const pe_image *shims_module_for(uint64_t addr);
 extern void seh_restore_context(const CONTEXT64 *ctx) __attribute__((noreturn));
 extern uint64_t seh_call_consolidate(CONTEXT64 *target, void *callback, EXCREC *rec);
 extern char seh_consolidate_ret[];
@@ -77,11 +78,10 @@ extern char seh_handler_ret[];
 
 // ---- unwind tables -----------------------------------------------------------------------
 static RTFUNC *lookup(uint64_t pc, uint64_t *base) {
-    const pe_image *img = shims_image();
+    const pe_image *img = shims_module_for(pc);    // GameAssembly.dll or a real plugin DLL
     *base = 0;
     if (!img) return NULL;
     uint64_t b = (uint64_t)img->base;
-    if (pc < b || pc >= b + img->size) return NULL;
     *base = b;
     uint32_t rva = (uint32_t)(pc - b);
     RTFUNC *t = (RTFUNC *)(b + img->pdata_rva);
@@ -455,8 +455,8 @@ WINAPI void *s_RtlVirtualUnwind(DWORD type, uint64_t base, uint64_t pc, RTFUNC *
 }
 
 WINAPI void *s_RtlPcToFileHeader(uint64_t pc, void **base_out) {
-    const pe_image *img = shims_image();
-    void *b = (img && pc >= (uint64_t)img->base && pc < (uint64_t)img->base + img->size) ? img->base : NULL;
+    const pe_image *img = shims_module_for(pc);
+    void *b = img ? img->base : NULL;
     if (base_out) *base_out = b;
     return b;
 }

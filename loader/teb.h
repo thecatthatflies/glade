@@ -22,10 +22,12 @@ enum {
 // Call once (main thread) after pe_load: picks the pthread key, builds the PEB, sets up
 // the module's TLS template and patches the image's gs loads. Returns sites patched or -1.
 int teb_init_process(pe_image *img);
+// A module loaded later (a game plugin DLL): its TLS block for every thread, gs loads patched.
+int teb_add_module(pe_image *img);
 // Create (or return) the calling thread's TEB. Call at the start of every thread that runs
 // DLL code, before calling into it.
 uint8_t *teb_current(void);
-// The image's TLS callbacks (DLL_THREAD_ATTACH etc.), for the thread shims.
+// Every module's TLS callbacks (DLL_THREAD_ATTACH etc.), for the thread shims.
 void teb_run_tls_callbacks(uint32_t reason);
 // After DllMain: from now on, a thread's first teb_current() also runs DLL_THREAD_ATTACH.
 void teb_mark_process_ready(void);

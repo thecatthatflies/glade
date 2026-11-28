@@ -1,0 +1,188 @@
+// Real game plugin DLLs, loaded with the same PE loader as GameAssembly.dll.
+//
+// Most Windows plugins the game P/Invokes get a stand-in module (shims.c). Plugins that can run
+// as they are on top of our Win32 shims are loaded for real instead: Wwise (AkSoundEngine.dll and
+// its effect plug-ins Ak*.dll). The C# bindings call their exports from Windows code, so no
+// calling-convention thunks are needed. Each module gets its TLS block on every thread, its gs
+// loads patched, and its TLS callbacks and DllMain run, like the Windows loader does.
+//
+// XAudio2 (which Wwise loads at run time for output) is reported as not installed for now, so
+// Wwise runs without an audio device.
+#include <dlfcn.h>
+#include <libgen.h>
+#include <limits.h>
+#include <mach-o/dyld.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+
+#include "pe.h"
+#include "shims.h"
+#include "teb.h"
+
+typedef uint16_t WCHAR;
+typedef uint32_t DWORD;
+typedef int BOOL;
+
+#define MAX_REAL_PLUGINS 16
+typedef struct {
+    pe_image img;
+    char name[64];               // file name, e.g. "AkSoundEngine.dll"
+    WCHAR path_w[1024];          // Z:\... path for GetModuleFileNameW
+    char path_a[1024];
+} plugin_module;
+static plugin_module *plugins[MAX_REAL_PLUGINS];
+static int nplugins;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+extern const pe_shim win32_shims[];
+
+static int wants_real(const char *file) {
+    if (getenv("WISPS_NO_REAL_PLUGINS")) return 0;
+    return !strncasecmp(file, "Ak", 2);     // Wwise and its effect plug-ins
+}
+
+// <app>/Contents/MacOS/UnityPlayer -> <app>/Contents/Resources/Data/Plugins (WISPS_PLUGIN_DIR wins).
+static const char *plugin_dir(void) {
+    static char dir[PATH_MAX];
+    if (dir[0]) return dir;
+    const char *env = getenv("WISPS_PLUGIN_DIR");
+    if (env) { snprintf(dir, sizeof dir, "%s", env); return dir; }
+    char exe[PATH_MAX]; uint32_t n = sizeof exe;
+    if (_NSGetExecutablePath(exe, &n)) return dir;
+    char real[PATH_MAX];
+    if (!realpath(exe, real)) snprintf(real, sizeof real, "%s", exe);
+    snprintf(dir, sizeof dir, "%s/../Resources/Data/Plugins", dirname(real));
+    return dir;
+}
+
+static void to_windows_path(const char *posix, char *a, size_t na, WCHAR *w, size_t nw) {
+    snprintf(a, na, "Z:%s", posix);
+    for (char *c = a; *c; c++) if (*c == '/') *c = '\\';
+    size_t i = 0;
+    for (; a[i] && i + 1 < nw; i++) w[i] = (unsigned char)a[i];
+    w[i] = 0;
+}
+
+typedef BOOL (WINAPI *dll_main_fn)(void *module, DWORD reason, void *reserved);
+typedef void (WINAPI *tls_callback_fn)(void *module, DWORD reason, void *reserved);
+
+// LoadLibrary of a plugin by file name. Returns the module base, NULL if this plugin isn't loaded
+// for real (the caller then hands out a stand-in), or (void *)-1 if it is "not installed".
+void *plugins_load(const char *file) {
+    if (!strncasecmp(file, "XAudio2", 7)) return (void *)-1;   // no audio device yet
+    if (!wants_real(file)) return NULL;
+    char base[64];
+    snprintf(base, sizeof base, "%s", file);
+    if (!strchr(base, '.')) strncat(base, ".dll", sizeof base - strlen(base) - 1);
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < nplugins; i++)
+        if (!strcasecmp(plugins[i]->name, base)) { pthread_mutex_unlock(&lock); return plugins[i]->img.base; }
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/%s", plugin_dir(), base);
+    struct stat st;
+    if (stat(path, &st) || nplugins == MAX_REAL_PLUGINS) { pthread_mutex_unlock(&lock); return NULL; }
+    plugin_module *m = calloc(1, sizeof *m);
+    if (pe_load(path, win32_shims, &m->img)) {
+        fprintf(stderr, "[plugins] %s: failed to load\n", base);
+        free(m);
+        pthread_mutex_unlock(&lock);
+        return NULL;
+    }
+    snprintf(m->name, sizeof m->name, "%s", base);
+    if (getenv("WISPS_TRACE_PLUGINS")) {
+        fprintf(stderr, "[plugins] %s mapped at %p size %#zx (preferred %#llx)\n", base, (void *)m->img.base, m->img.size,
+                (unsigned long long)m->img.preferred);
+        if (m->img.tls_rva) {
+            uint64_t *d = (uint64_t *)(m->img.base + m->img.tls_rva);
+            fprintf(stderr, "[plugins]   TLS start %#llx end %#llx index %#llx callbacks %#llx\n", (unsigned long long)d[0],
+                    (unsigned long long)d[1], (unsigned long long)d[2], (unsigned long long)d[3]);
+        }
+    }
+    char real[PATH_MAX];
+    if (!realpath(path, real)) snprintf(real, sizeof real, "%s", path);
+    to_windows_path(real, m->path_a, sizeof m->path_a, m->path_w, sizeof m->path_w / sizeof(WCHAR));
+    plugins[nplugins++] = m;     // visible to the module lookups before any of its code runs
+    pthread_mutex_unlock(&lock);
+
+    int gs = teb_add_module(&m->img);
+    fprintf(stderr, "[plugins] %s loaded at %p (%d unresolved imports, %d gs loads patched)\n", base,
+            (void *)m->img.base, m->img.unresolved, gs);
+    teb_current();
+    if (m->img.tls_rva) {                    // TLS callbacks, DLL_PROCESS_ATTACH
+        void **cbs = (void **)(uintptr_t)*(uint64_t *)(m->img.base + m->img.tls_rva + 24);
+        for (void **cb = cbs; cb && *cb; cb++) ((tls_callback_fn)*cb)(m->img.base, 1, NULL);
+    }
+    if (m->img.entry_rva) {
+        BOOL ok = ((dll_main_fn)(m->img.base + m->img.entry_rva))(m->img.base, 1, NULL);
+        fprintf(stderr, "[plugins] %s DllMain returned %d\n", base, ok);
+    }
+    return m->img.base;
+}
+
+static plugin_module *by_base(const void *mod) {
+    for (int i = 0; i < nplugins; i++) if (plugins[i]->img.base == mod) return plugins[i];
+    return NULL;
+}
+
+void *plugins_export(void *mod, const char *name, int *is_plugin) {
+    plugin_module *m = by_base(mod);
+    *is_plugin = m != NULL;
+    return m ? pe_export(&m->img, name) : NULL;
+}
+
+void *plugins_handle_by_name(const char *file) {
+    for (int i = 0; i < nplugins; i++) {
+        size_t n = strlen(file);
+        if (!strcasecmp(plugins[i]->name, file) ||
+            (!strncasecmp(plugins[i]->name, file, n) && !strcasecmp(plugins[i]->name + n, ".dll")))
+            return plugins[i]->img.base;
+    }
+    return NULL;
+}
+
+const pe_image *plugins_module_for(uint64_t addr) {
+    for (int i = 0; i < nplugins; i++) {
+        uint64_t b = (uint64_t)plugins[i]->img.base;
+        if (addr >= b && addr < b + plugins[i]->img.size) return &plugins[i]->img;
+    }
+    return NULL;
+}
+
+const WCHAR *plugins_path_w(const void *mod) { plugin_module *m = by_base(mod); return m ? m->path_w : NULL; }
+const char *plugins_path_a(const void *mod) { plugin_module *m = by_base(mod); return m ? m->path_a : NULL; }
+
+// ---- extra Win32 functions the plugins import ------------------------------------------------
+// SETUPAPI (audio device enumeration): no devices.
+WINAPI void *s_SetupDiGetClassDevsW(const void *g, const WCHAR *e, void *w, DWORD f) {
+    (void)g; (void)e; (void)w; (void)f; shims_set_last_error(2); return (void *)(intptr_t)-1;
+}
+WINAPI BOOL s_SetupDi_false(void) { shims_set_last_error(259); return 0; }   // ERROR_NO_MORE_ITEMS
+WINAPI BOOL s_SetupDiDestroyDeviceInfoList(void *h) { (void)h; return 1; }
+// USER32: device-change notifications and window subclassing (Wwise watches for headphones).
+WINAPI void *s_RegisterDeviceNotificationW(void *r, void *f, DWORD fl) { (void)r; (void)f; (void)fl; return (void *)0x5EED; }
+WINAPI BOOL s_UnregisterDeviceNotification(void *h) { (void)h; return 1; }
+WINAPI intptr_t s_CallWindowProcW(void *p, void *w, unsigned m, uintptr_t wp, intptr_t lp) {
+    (void)p; (void)w; (void)m; (void)wp; (void)lp; return 0;
+}
+// ole32
+WINAPI int32_t s_PropVariantClear(void *pv) { if (pv) memset(pv, 0, 24); return 0; }
+// No COM classes yet (Wwise asks for the MMDevice enumerator to find audio outputs).
+WINAPI int32_t s_CoCreateInstance(const void *clsid, void *outer, DWORD ctx, const void *iid, void **out) {
+    (void)clsid; (void)outer; (void)ctx; (void)iid;
+    if (out) *out = NULL;
+    return (int32_t)0x80040154;              // REGDB_E_CLASSNOTREG
+}
+// KERNEL32
+WINAPI DWORD s_SetThreadAffinityMask(void *t, uintptr_t mask) { (void)t; (void)mask; return 1; }
+WINAPI int32_t s_UnhandledExceptionFilter(void *e) { (void)e; return 0; }   // EXCEPTION_CONTINUE_SEARCH
+WINAPI uint64_t s_VerSetConditionMask(uint64_t cond, DWORD type, uint8_t op) {
+    for (int i = 0; i < 8; i++) if (type & (1u << i)) cond |= (uint64_t)(op & 7) << (i * 3);
+    return cond;
+}
+WINAPI BOOL s_VerifyVersionInfoW(void *info, DWORD type, uint64_t cond) { (void)info; (void)type; (void)cond; return 1; }  // Windows 10
+WINAPI void *s_InterlockedFlushSList(void *head) {      // SLIST_HEADER: first qword holds the list
+    return (void *)__atomic_exchange_n((uintptr_t *)head, 0, __ATOMIC_SEQ_CST);
+}

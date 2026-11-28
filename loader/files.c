@@ -284,6 +284,41 @@ WINAPI void *s_FindFirstFileExW(const WCHAR *spec, int level, uint8_t *out, int 
 WINAPI BOOL s_FindNextFileW(void *h, uint8_t *out) { kobj *o = handle_get(h); return o ? fill_find(o->data, out) : FALSE; }
 WINAPI BOOL s_FindClose(void *h) { return s_CloseHandle(h); }
 
+// ANSI variants (Wwise): convert and reuse the W functions.
+static void find_w_to_a(const uint8_t *w, uint8_t *a) {     // WIN32_FIND_DATAW -> WIN32_FIND_DATAA
+    memcpy(a, w, 44);
+    const WCHAR *n = (const WCHAR *)(w + 44);
+    char *o = (char *)(a + 44);
+    int i = 0;
+    for (; i < 259 && n[i]; i++) o[i] = n[i] < 128 ? (char)n[i] : '?';
+    o[i] = 0;
+    memset(a + 44 + 260, 0, 14);
+}
+static void a_to_w_path(const char *a, WCHAR *w, size_t n) { size_t i = 0; for (; a && a[i] && i + 1 < n; i++) w[i] = (unsigned char)a[i]; w[i] = 0; }
+WINAPI void *s_FindFirstFileExA(const char *spec, int level, uint8_t *out, int op, void *filter, DWORD flags) {
+    WCHAR w[PATH_MAX]; uint8_t data[592];
+    a_to_w_path(spec, w, PATH_MAX);
+    void *h = s_FindFirstFileExW(w, level, data, op, filter, flags);
+    if (h != INVALID_HANDLE) find_w_to_a(data, out);
+    return h;
+}
+WINAPI BOOL s_FindNextFileA(void *h, uint8_t *out) {
+    uint8_t data[592];
+    if (!s_FindNextFileW(h, data)) return FALSE;
+    find_w_to_a(data, out);
+    return TRUE;
+}
+WINAPI DWORD s_GetFileAttributesW(const WCHAR *name) {
+    uint8_t data[36];
+    return s_GetFileAttributesExW(name, 0, data) ? *(DWORD *)data : 0xFFFFFFFFu;   // INVALID_FILE_ATTRIBUTES
+}
+WINAPI DWORD s_GetFileSize(void *h, DWORD *high) {
+    int64_t size;
+    if (!s_GetFileSizeEx(h, &size)) return 0xFFFFFFFFu;
+    if (high) *high = (DWORD)((uint64_t)size >> 32);
+    return (DWORD)size;
+}
+
 // ---- well-known directories ---------------------------------------------------------
 WINAPI DWORD s_GetCurrentDirectoryW(DWORD n, WCHAR *buf) {
     char cwd[PATH_MAX]; if (!getcwd(cwd, sizeof cwd)) return 0;
