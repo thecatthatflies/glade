@@ -41,7 +41,9 @@ rt_thread *rt_thread_init(void) {
 // are gone; give their side stack back).
 void rt_thread_enter(uint64_t guest_rsp) {
     rt_thread *t = rt_thread_init();
-    while (t->nshadow && t->shadow[t->nshadow - 1].slot <= guest_rsp) {
+    // Strictly above: entering at exactly a call's slot is original code tail-jumping to lifted
+    // code from inside that call (its return address is still in the slot).
+    while (t->nshadow && t->shadow[t->nshadow - 1].slot < guest_rsp) {
         t->side_sp = t->shadow[t->nshadow - 1].side_sp;
         t->nshadow--;
     }

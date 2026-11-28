@@ -130,7 +130,8 @@ _rt_entry:
     test r11, r11
     jz 2f
     cmp rsp, [r11 + ST_NATIVE_SLOT]     // above the innermost call into original code: an
-    jae 2f                              // exception unwound past it
+    ja 2f                               // exception unwound past it. Equal is a tail jump
+                                        // from that original code: still inside the call.
 1:  lock inc qword ptr [rip + _rt_entries]
     mov [r11 + ST_FN], r10
     mov r10, [r11 + ST_SIDE_SP]
