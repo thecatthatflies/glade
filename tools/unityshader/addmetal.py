@@ -26,6 +26,7 @@ import extract_dxbc  # noqa: E402
 from parsedform import parse_shader  # noqa: E402
 from parsedform_write import write_shader  # noqa: E402
 from rdef import PAD_PREFIX, build_rdef, shader_version_token, with_rdef  # noqa: E402
+from shexdecl import decls  # noqa: E402
 from subprogram import parse_entry  # noqa: E402
 from unityserialized import SerializedFile  # noqa: E402
 
@@ -62,7 +63,11 @@ def convert_entry(dxbc_entry_bytes):
     """D3D blob entry -> (metal source, reflection dict) or None."""
     sub = dxbc_entry_bytes
     ver = shader_version_token(sub.dxbc)
-    patched = with_rdef(sub.dxbc, build_rdef(sub, ver))
+    # Structured buffers need their element size (RESOURCE_BIND_INFO) or HLSLcc guesses one.
+    dcl = decls(sub.dxbc)
+    bind_info = [(r.name, dcl[("t", r.bind_point)]["stride"]) for r in sub.resources
+                 if r.kind == "buffer" and dcl.get(("t", r.bind_point), {}).get("stride")]
+    patched = with_rdef(sub.dxbc, build_rdef(sub, ver, bind_info=bind_info))
     with tempfile.TemporaryDirectory() as d:
         i, o = os.path.join(d, "s.dxbc"), os.path.join(d, "s.metal")
         open(i, "wb").write(patched)
