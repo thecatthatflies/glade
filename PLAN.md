@@ -567,3 +567,17 @@ shaders) at about the same rate per frame.
   `-target x86_64-apple-macos11 -nostdinc` and two stub headers (stdint.h, string.h), giving
   mach-o objects that link on the mac. laptop and debian together took ~20 min.
 - next: a graphics run (window, rendering, input) on all-lifted code, then stage 3.
+
+### 2026-11-28: the whole game runs on recompiled code with graphics
+the first windowed run on all-lifted code froze in two ways, neither in the lifted code itself:
+- rt_call checked `getenv("GLADE_RT_CHECK")` after every call out of lifted code. macos's
+  getenv takes a process-wide lock, and the gc suspends threads wherever they are: one suspended
+  inside getenv blocked every other thread. the flag is read once now.
+- rosetta asserted (`instruction_extents_for_arm_address`) when the gc suspended a thread running
+  code far into the 1.2 gb lifted dylib; with the lower half of the functions patched it ran,
+  with the upper half it asserted. the lifted code is now split over ~300 mb libraries
+  (mods/lifted/part_N.dylib, linked against mods/lifted/core.dylib with the runtime), under a
+  small mods/lifted.dylib with the table and the patching.
+with that, all 129,168 patchable functions run lifted in a 1280x720 window: 2,400 frames at
+110-120 fps through the title screen, 14 million entries into lifted code, side stack flat.
+next: a long run through the menus into gameplay, then stage 3 (arm64).
