@@ -280,3 +280,26 @@ void bridge_dump_icall_sigs(const char *path) {
     fclose(f);
     fprintf(stderr, "[bridge] icall signatures: %d written to %s, %d without a managed method\n", found, path, missing);
 }
+
+// ---- shutdown ---------------------------------------------------------------------------
+// Quitting can hang: after Application.Quit the main thread waits in IL2CPP's shutdown on a wait
+// handle nothing sets (most likely the game waiting for an online request that never finishes
+// here). Saves are written at checkpoints, not on quit, so if shutdown hasn't finished after a few
+// seconds, end the process.
+#include <pthread.h>
+#include <unistd.h>
+static void *shutdown_watchdog(void *arg) {
+    (void)arg;
+    sleep(3);
+    fprintf(stderr, "[bridge] shutdown still waiting after 3 s; exiting\n");
+    fflush(NULL);
+    _exit(0);
+}
+BRIDGE_EXPORT void il2cpp_shutdown(void) {
+    static void (WINAPI *fp)(void);
+    if (!fp) fp = bridge_resolve("il2cpp_shutdown");
+    pthread_t t;
+    if (pthread_create(&t, NULL, shutdown_watchdog, NULL) == 0) pthread_detach(t);
+    bridge_enter();
+    fp();
+}

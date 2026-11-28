@@ -13,6 +13,7 @@ import re
 import sys
 
 HANDWRITTEN = {
+    "il2cpp_shutdown",
     "il2cpp_set_memory_callbacks", "il2cpp_add_internal_call", "il2cpp_resolve_icall",
     "il2cpp_class_from_name",
     "il2cpp_unity_liveness_calculation_begin", "il2cpp_profiler_install",
