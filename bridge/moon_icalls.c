@@ -1747,13 +1747,17 @@ static WINAPI void *ov_get_resolutions(void) {
 // Letterbox: the game's MaintainAspectRatio keeps every camera at 16:9 or wider by giving it a
 // centered viewport, so on a 16:10 Mac screen the picture has bars above and below. Its cameras
 // keep their vertical field of view, so filling the screen shows the same height and a little
-// less width, nothing the level wasn't made to show. Fill by default; GLADE_LETTERBOX=1 keeps
-// the bars.
+// less width, nothing the level wasn't made to show. Fill by default (the world's cameras only);
+// GLADE_LETTERBOX=1 keeps the bars.
 static void (*real_cam_set_rect)(void *, float *);
 static WINAPI void ov_cam_set_rect(void *cam, float *r) {
     static int keep = -1;
     if (keep < 0) keep = getenv("GLADE_LETTERBOX") != NULL;
-    if (!keep && r[0] == 0.0f && r[2] == 1.0f && r[3] < 1.0f && fabsf(r[1] - (1.0f - r[3]) * 0.5f) < 1e-4f) {
+    MAC(cam_ortho, int (*)(void *), "Camera::get_orthographic");
+    // Only the world: the menus and HUD are drawn by orthographic cameras and laid out for 16:9,
+    // so those keep their centered 16:9 box (inside the filled picture) or their sides get cut.
+    if (!keep && r[0] == 0.0f && r[2] == 1.0f && r[3] < 1.0f && fabsf(r[1] - (1.0f - r[3]) * 0.5f) < 1e-4f &&
+        !(cam_ortho && cam_ortho(cam))) {
         float full[4] = {0, 0, 1, 1};
         real_cam_set_rect(cam, full);
         return;
