@@ -443,3 +443,17 @@ every one that could run matched (15), none differed. Not lifted yet: SSE (most 
 switch tables, lock/rep prefixes. Most functions can't run in the bare harness because IL2CPP's
 globals are null there. Next: run the differential test in a forked copy of the running game,
 where the runtime is set up, and add SSE.
+
+### 2026-11-28: the lifter in the running game (roadmap step 5, stage 1)
+The differential test now also runs inside the game (`difftest.py --in-game <frame>`): it forks
+the running game and tests in the copy, each side of each trial in its own fork of the same
+state, comparing what the Windows x64 convention promises (rax, xmm0, callee-saved registers,
+memory). The lifter gained SSE (moves, scalar and packed math, compares, shuffles, conversions),
+atomics (lock prefixes, cmpxchg, xadd), div/mul, bit tests, switch tables and tail calls
+through registers. On a 1,500-function sample 95.5% lift; in the game 377 ran and matched. The
+three that didn't were malloc picking a different per-core magazine in each forked copy, not
+the lifter: with one magazine they pass.
+
+Next for stage 1: patch lifted functions over the originals in the running game. That needs an
+entry stub from original code into lifted code, a separate stack for the lifted C (the x86
+stack it emulates is the real one), and per-thread, reentrant state for calls back out.
