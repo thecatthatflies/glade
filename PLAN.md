@@ -476,3 +476,19 @@ from the first real play session:
   (`QueueUserAPC`, alertable waits) were a no-op and now work, and `GLADE_TRACE_WAITS` shows what
   a hang waits for.
 - leaderboards and other online features don't work: still to look into.
+
+### 2026-11-28: exceptions through lifted code, and the first bug a big patch run found
+- exceptions now go through lifted code: `rt_call` records every call out to original code, and
+  the loader's unwinder maps `call_native`'s return address back to the original one, so the
+  dll's own unwind info walks lifted frames (their stack frames are byte for byte the originals').
+  a catch resumes in the original code of the catching function. tested on the game's
+  every-frame `ArgumentNullException`, whose throw path runs through two lifted functions: thrown,
+  caught and logged every frame, side stack flat at 1 kb.
+- patching 8,850 untested functions crashed the game at startup. `find_culprit.py` bisected it
+  to one function in 14 launches: the whole-section disassembly had run out of step after the
+  previous function's jump table and swallowed its first instruction (`push rdi`), so the lifted
+  version popped one slot more than it pushed. fixed: a function is re-disassembled from its own
+  start when the sweep missed it, and a jump that lands between decoded instructions rejects the
+  function instead of passing for a tail call.
+- `call_native` now finds its own frame through its shadow record on the way back, so an
+  exception caught by original code between two lifted calls can't leave it reading a dead frame.
