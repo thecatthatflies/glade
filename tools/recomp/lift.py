@@ -578,6 +578,21 @@ def disassemble_all(dll, pe, sections=(".text", "il2cpp")):
                     yield int(m.group(1), 16), m.group(2), ops
 
 
+def disassemble_range(path, start, end):
+    """Every instruction in [start, end) of an image, as (va, mnemonic, operands), in one run."""
+    cmd = [fo.OBJDUMP, "-d", "--no-show-raw-insn", "-M", "intel", f"--start-address={start:#x}",
+           f"--stop-address={end:#x}", path]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, bufsize=1 << 20) as p:
+        for line in p.stdout:
+            m = LINE.match(line)
+            if m:
+                ops = re.sub(r"\s*<[^>]*>", "", m.group(3).split("#")[0]).strip()
+                yield int(m.group(1), 16), m.group(2), ops
+
+
+PADDING = ("int3", "nop", "data16")
+
+
 SWITCHES = {}       # va of a `jmp reg` -> the targets of its jump table (set per function)
 ENTRIES = [set()]   # starts of whole functions (empty: unknown, every outside jump is a tail call)
 FUNC = []           # the function being lifted: its [start, end) ranges (the primary piece first)
@@ -679,7 +694,7 @@ def lift_function(dll, start, end, insns=None, pe=None):
         vas = [x[0] for x in insns if a0 <= x[0] < a1]
         for v, nv in zip(vas, vas[1:] + [a1]):
             ends[v] = nv
-    while insns and insns[-1][1] == "int3":
+    while insns and insns[-1][1] in PADDING:   # MSVC pads with int3, clang with multi-byte nops
         insns.pop()
     if not insns:
         raise Unsupported("empty")
