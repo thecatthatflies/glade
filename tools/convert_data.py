@@ -151,6 +151,24 @@ def convert_file(src, dst):
     return True
 
 
+def place(src, dst, rel):
+    """Put one data file (or folder) into the Mac data folder: converted if it needs it, else an
+    APFS clone, a real file to Unity (it doesn't follow symlinks when sizing files) that shares
+    storage with the original, so 12 GB of data costs no extra disk space."""
+    # Shader files with Metal programs added (tools/unityshader/addmetal_all.sh) win over originals.
+    metal = os.path.join(os.path.dirname(__file__), "..", "build", "metal-data", rel)
+    if os.path.isfile(metal):
+        src = metal
+    ids = class_ids(src) if os.path.isfile(src) else None
+    if ids and ids & set(FIXERS):
+        if convert_file(src, dst):
+            return
+    if os.path.isdir(src):
+        subprocess.run(["cp", "-cR", src, dst], check=True)
+    else:
+        subprocess.run(["cp", "-c", src, dst], check=True)
+
+
 def main():
     src_dir, out_dir = sys.argv[1], sys.argv[2]
     os.makedirs(out_dir, exist_ok=True)
@@ -165,20 +183,14 @@ def main():
                 subprocess.run(["rm", "-rf", dst], check=True)
             else:
                 os.remove(dst)
-        # Shader files with Metal programs added (tools/unityshader/addmetal_all.sh) win over originals.
-        metal = os.path.join(os.path.dirname(__file__), "..", "build", "metal-data", name)
-        if os.path.isfile(metal):
-            src = metal
-        ids = class_ids(src) if os.path.isfile(src) else None
-        if ids and ids & set(FIXERS):
-            if convert_file(src, dst):
-                continue
-        # APFS clone: a real file to Unity (it doesn't follow symlinks when sizing files) that
-        # shares storage with the original, so 12 GB of data costs no extra disk space.
-        if os.path.isdir(src):
-            subprocess.run(["cp", "-cR", src, dst], check=True)
-        else:
-            subprocess.run(["cp", "-c", src, dst], check=True)
+        if name == "Resources" and os.path.isdir(src):
+            # unity_builtin_extra holds Unity's built-in shaders (Sprites/Default, ...), Windows-only
+            # like the game's own: convert its files one by one too.
+            os.makedirs(dst)
+            for sub in sorted(os.listdir(src)):
+                place(os.path.join(src, sub), os.path.join(dst, sub), f"Resources/{sub}")
+            continue
+        place(src, dst, name)
     for k, v in sorted(moonclasses.STATS.items()):
         print(f"  dropped Moon data: {k} x{v}")
     print(f"Mac data folder ready: {out_dir}")
