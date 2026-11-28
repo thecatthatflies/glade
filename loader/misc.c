@@ -210,12 +210,7 @@ WINAPI int s_SetWindowPos(void *w, void *after, int x, int y, int cx, int cy, un
 WINAPI int s_ShowWindow(void *w, int cmd) { (void)w; (void)cmd; return 1; }
 WINAPI int s_ShowCursor(int show) { static int count = 0; count += show ? 1 : -1; return count; }
 
-// XInput (Xbox controllers on PC). TODO: back with macOS GameController.framework. Until then
-// no controller is connected.
-#define ERROR_DEVICE_NOT_CONNECTED 1167
-WINAPI DWORD s_XInputGetState(DWORD i, void *state) { (void)i; (void)state; return ERROR_DEVICE_NOT_CONNECTED; }
-WINAPI DWORD s_XInputSetState(DWORD i, void *vib) { (void)i; (void)vib; return ERROR_DEVICE_NOT_CONNECTED; }
-WINAPI DWORD s_XInputGetCapabilities(DWORD i, DWORD f, void *caps) { (void)i; (void)f; (void)caps; return ERROR_DEVICE_NOT_CONNECTED; }
+// XInput: loader/xinput.m (macOS GameController).
 
 WINAPI int s_MessageBoxA(void *wnd, const char *text, const char *caption, unsigned type) {
     (void)wnd; (void)type; fprintf(stderr, "[MessageBox] %s: %s\n", caption ? caption : "", text ? text : ""); return 1;
