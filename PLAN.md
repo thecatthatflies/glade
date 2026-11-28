@@ -231,3 +231,16 @@ the screen is white; that part is a video. Next: read back the slice render targ
 whether `DrawRenderers` draws anything at all, then look at the video player. A later run hit a
 Metal assertion (`vertex attribute index (18446744073709551615) must be < 31`) after the
 title-screen scenes loaded; that is a vertex layout with an unmapped attribute.
+
+### 2026-11-28: the draws happen; the uber shaders draw nothing
+`WISPS_DUMP_RT` reads render textures back to PNG. All seven slice colour targets are empty during
+the Xbox logo. With `WISPS_OVERRIDE_SHADER=Hidden/Internal-Colored` the same `DrawRenderers`
+calls fill the slices (particles, full-screen quads), so culling, filtering, pass matching and
+render-target setup work; what fails is Moon's uber shaders producing no pixels. Ruled out so
+far: the SRP batcher (off), colour write masks (`_UberShaderColorMask` 15), material constants
+(atlas rect 0,0,1,1, colour 2, alpha cutoff 0.05), texture format (RGBA32), vertex channel
+mapping, discards (cutoff forced to -1 changes nothing) and the early-Z pre-pass (skipping it
+changes nothing). The uber vertex shaders do Moon's slice selection in clip space with
+`_LayeredRender` = (zFar - zNear, zNear, zFar, expand), which `setSlicingParams` sets per slice;
+the logo (z = -6.0) falls inside slice 2 (-10.2..10.5). Next: find whether the logo's draw
+reaches the GPU at all (a GPU capture or a per-draw counter), then which uber variant it uses.
