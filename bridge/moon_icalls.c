@@ -1135,6 +1135,8 @@ static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *
         *(int32_t *)((uint8_t *)draw + 0x128) = override_material_id();   // m_OverrideMaterialInstanceId
         *(int32_t *)((uint8_t *)draw + 0x12C) = 0;                        // m_OverrideMaterialPassIdx
     }
+    if (getenv("WISPS_SKIP_LAYERS"))           // debugging: "<hex mask>", leave those layers out of every draw
+        ((int32_t *)fsettings)[2] &= ~(int32_t)strtoul(getenv("WISPS_SKIP_LAYERS"), NULL, 16);
     if (getenv("WISPS_NO_SRP_BATCHER")) *(int32_t *)((uint8_t *)draw + 0x130) = 0;   // DrawRendererSettings.useSRPBatcher
     if (getenv("WISPS_DRAW_ALL")) {           // debugging: no layer / rendering-layer filtering
         ((int32_t *)fsettings)[2] = -1;
