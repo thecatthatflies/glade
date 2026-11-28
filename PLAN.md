@@ -553,3 +553,17 @@ three more lifter/runtime bugs, each found by minimising the whole-game run to o
   past itself, outside its unwind info, and exceptions thrown from it went unhandled.
 with all 129,168 patchable functions lifted the game got through startup and scene loading
 headless before the last one; rebuilding and rerunning with that fix.
+
+### 2026-11-28: the whole game runs on recompiled code (headless)
+with the return-address fix, a headless run with all 129,168 patchable functions running lifted
+code (130,902 lifted in all) gets through startup and scene loading and keeps going: 3,600
+frames and 19.5 million entries into lifted code in 90 s after patching, one open call into
+original code on the main thread and 2 kb of side stack throughout (nothing leaks). the managed
+exceptions it logs are the same kinds as an unpatched headless run (no gpu: missing kernels and
+shaders) at about the same rate per frame.
+- build: the 53 chunk files (4.4 gb of c) are split at function boundaries into 315 pieces of
+  ~12 mb, so one clang peaks at ~2 gb instead of several (three whole chunks at once pushed the
+  15 gb debian box into swap). pieces compile anywhere: on linux with clang-19
+  `-target x86_64-apple-macos11 -nostdinc` and two stub headers (stdint.h, string.h), giving
+  mach-o objects that link on the mac. laptop and debian together took ~20 min.
+- next: a graphics run (window, rendering, input) on all-lifted code, then stage 3.
