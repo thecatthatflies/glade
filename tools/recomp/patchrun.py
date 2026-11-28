@@ -3,8 +3,8 @@
 
 Lifts the functions (by default those that passed the last differential test), builds them into
 a mod with rt/patchmod.c, and plays the intro, title, menus and the start of the prologue with
-it. Patched: functions something calls directly, at least 23 bytes long, with no jump into their
-first 23 bytes and no loop back to their start.
+it. Patched: whole functions (.pdata entries not chained to another), at least 23 bytes long,
+with no jump into their first 23 bytes and no loop back to their start.
 
 usage: tools/recomp/patchrun.py [--from-difftest | --sample N] [--seconds S] [dll]
 out:   build/recomp/patchrun/ (generated from the game: git-ignored)
@@ -28,8 +28,24 @@ import lift  # noqa: E402
 KEYS = "9000:36,9700:36,10400:36,11100:36,11800:36,16000:123:900"   # through the menus, then walk left
 
 
-def patchable(start, insns, called):
-    if start not in called or not insns:
+def function_entries(pe):
+    """Starts of .pdata entries that are whole functions: not chained to another entry (a chained
+    entry is a later part of a function, jumped into, never entered with a return address on top)."""
+    import struct
+    opt = struct.unpack_from("<I", pe.d, 0x3C)[0] + 24
+    rva, size = struct.unpack_from("<II", pe.d, opt + 112 + 8 * 3)
+    out = set()
+    for i in range(size // 12):
+        start, _, unwind = struct.unpack_from("<III", pe.d, pe.rva_to_off(rva) + 12 * i)
+        if not (pe.d[pe.rva_to_off(unwind & ~1)] >> 3) & 4:      # UNW_FLAG_CHAININFO
+            out.add(pe.base + start)
+    return out
+
+
+def patchable(start, insns, entries):
+    """Entered with a return address on top (called directly or indirectly, or tail-jumped to),
+    long enough for the stub, nothing jumping into the bytes it replaces."""
+    if start not in entries or not insns:
         return False
     end = insns[-1][0] + 1
     if end - start < 23 + 1:
@@ -47,6 +63,7 @@ def main():
     ap.add_argument("--sample", type=int, help="lift a random sample of this many functions instead")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--seconds", type=int, default=150)
+    ap.add_argument("--va", nargs="*", default=[], help="also lift and patch the functions containing these addresses")
     a = ap.parse_args()
     pe = fo.PE(a.dll)
     bounds = {pe.base + s: pe.base + e for s, e in pe.funcs}
@@ -58,16 +75,17 @@ def main():
         res = open(os.path.join(ROOT, "build/recomp/difftest/results.txt")).read()
         want = {int(m.group(1), 16) for m in re.finditer(r"^([0-9a-f]+) pass (\d+) skip \d+ fail 0$", res, re.M)
                 if int(m.group(2)) > 0}
+    for v in a.va:
+        f = pe.func_at(int(v, 16) - (pe.base if int(v, 16) >= pe.base else 0))
+        if f:
+            want.add(pe.base + f[0])
     starts = sorted(want)
-    insns, called = collections.defaultdict(list), set()
+    insns = collections.defaultdict(list)
     for va, mn, ops in lift.disassemble_all(a.dll, pe):
-        if mn == "call":
-            t = re.match(r"0x([0-9a-f]+)", ops)
-            if t:
-                called.add(int(t.group(1), 16))
         i = bisect.bisect_right(starts, va) - 1
         if i >= 0 and va < bounds[starts[i]]:
             insns[starts[i]].append((va, mn, ops))
+    entries = function_entries(pe)
     out = os.path.join(ROOT, "build/recomp/patchrun")
     os.makedirs(os.path.join(out, "mods"), exist_ok=True)
     lifted, patch = [], []
@@ -79,19 +97,23 @@ def main():
             except lift.Unsupported:
                 continue
             lifted.append(start)
-            if patchable(start, insns[start], called):
+            if patchable(start, insns[start], entries):
                 patch.append(start)
         f.write("const lifted_entry lifted_table[] = {\n" + "".join(f"  {{0x{v:x}ull, f_{v:x}}},\n" for v in lifted))
         f.write(f"}};\nconst unsigned lifted_count = {len(lifted)};\n")
         f.write("const uint64_t patch_list[] = {\n" + "".join(f"  0x{v:x}ull,\n" for v in patch) + "  0};\n")
         f.write(f"const unsigned patch_count = {len(patch)};\n")
     print(f"{len(want)} functions, {len(lifted)} lifted, {len(patch)} to patch")
+    for v in a.va:
+        f = pe.func_at(int(v, 16) - pe.base)
+        st = pe.base + f[0] if f else None
+        print(f"  {v}: function {st:#x}, " + ("patched" if st in patch else "lifted, not patchable" if st in lifted else "not lifted"))
     rt = os.path.join(HERE, "rt")
     subprocess.run(["clang", "-arch", "x86_64", "-O1", "-w", "-dynamiclib", "-undefined", "dynamic_lookup",
                     f"-I{rt}", f"-I{os.path.join(HERE, '..', 'mods')}", os.path.join(out, "lifted.c"),
                     os.path.join(rt, "rt.c"), os.path.join(rt, "call_native_x86.S"), os.path.join(rt, "patchmod.c"),
                     "-o", os.path.join(out, "mods", "lifted.dylib")], check=True)
-    env = dict(os.environ, WISPS_MUTE="1", WISPS_FPS="1", WISPS_MODS_DIR=os.path.join(out, "mods"), WISPS_PRESS_KEY=KEYS)
+    env = dict(os.environ, WISPS_FPS="1", WISPS_MODS_DIR=os.path.join(out, "mods"), WISPS_PRESS_KEY=KEYS)
     log = os.path.join(out, "game.log")
     player = os.path.join(ROOT, "build/WotW.app/Contents/MacOS/UnityPlayer")
     with open(log, "w") as f:
