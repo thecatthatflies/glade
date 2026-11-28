@@ -791,6 +791,7 @@ void wisps_rtdump_tick(int frame);        // rtdump.c
 void wisps_mtl_trace_frame(int on);       // mtltrace.m
 void wisps_keys_tick(int frame);          // keys.m
 void wisps_mods_tick(int frame);          // mods.c
+void wisps_no_app_nap(void);              // appnap.m
 void plugins_wwise_debug(int frame);      // loader/plugins.c
 void bridge_dump_icall_sigs(const char *path);   // callbacks.c
 static const char *obj_name(void *o, char *buf, size_t n);
@@ -815,6 +816,7 @@ static WINAPI void frame_timings_capture(void) {
         fprintf(stderr, "[moon] frame %d: IsFormatSupported(R32_UInt, Render) = %d\n", frame, fs(37, 3));
     }
     g_frame = ++frame;
+    if (frame == 1) wisps_no_app_nap();
     no_cull_forget_all();
     const char *setg = getenv("WISPS_SET_GLOBAL");     // "name=x,y,z,w;...": debugging, force shader globals
     if (setg) {
