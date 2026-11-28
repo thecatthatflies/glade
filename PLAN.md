@@ -308,3 +308,13 @@ dark band is gone. The prologue plays with Ori on screen. Frame rate: ~240 fps t
 ~40 on the title screen, ~25 in the prologue under Rosetta; the category pass runs
 `FindObjectsOfType` every frame and is a first suspect, the static arm64 recompilation (roadmap
 step 5) the big lever. Next: frame time profile, then saves.
+
+### 2026-11-28: frame rate, 25 -> 75 fps in the prologue
+Two fixes, both found by measuring. The culling category pass scanned every renderer each cull
+(18 ms); it now rescans every 60 frames and tracks the 55 candidates by instance id (0.9 ms).
+`WISPS_SAMPLE_AT` runs macOS `sample` on the player: the main thread spent its time waiting in
+`GfxDeviceClient::BeginFrame` on the render thread, which was busy encoding Metal draws. Moon's
+depth slices filter renderers by depth band, which stock ignores, so every slice drew every
+renderer. Each slice's DrawRenderers now gets a cull of only its band (frustum plus two z
+planes). Title screen ~66 -> ~96 fps, prologue ~25 -> ~75 fps, under Rosetta on an M3 Pro, with
+the same image. Next: saves, then audio output.
