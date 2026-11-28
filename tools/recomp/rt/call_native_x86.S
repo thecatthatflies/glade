@@ -1,8 +1,24 @@
-// void call_native(cpu_t *c, uint64_t fn): run original x86-64 code with the register state in c.
-// Not reentrant: original code must not call back into lifted code (true for the in-process
-// differential tests; the real switchover replaces this).
+// Crossing between lifted code and original x86-64 code, in both directions (see recomp.h).
+//
+// Lifted C runs on a per-thread side stack: the x86 stack it emulates is the thread's real one.
+// The thread's state (rt_thread: side stack pointer, a scratch slot) is reached through macOS's
+// per-thread slots, gs:[key*8], using only r11, which the Windows x64 convention leaves free at
+// a call and after it. Reentrant: original code called from lifted code may call lifted code
+// again; each crossing saves the side stack pointer and restores it on the way back.
     .intel_syntax noprefix
     .text
+
+#define CPU_SIZE 384        // sizeof(cpu_t): 16 gprs, 16 xmm registers
+#define ST_SIDE_SP 0
+#define ST_FN 8
+
+.macro THREAD_STATE reg
+    mov \reg, [rip + _rt_tls_off]
+    mov \reg, gs:[\reg]
+.endm
+
+// void call_native(cpu_t *c, uint64_t fn): run original code with exactly the registers in c
+// (c->gpr[RSP] is the stack pointer before the call) and store the registers it returns with.
     .globl _call_native
 _call_native:
     push rbp
@@ -11,9 +27,11 @@ _call_native:
     push r13
     push r14
     push r15
-    mov [rip + cn_host_rsp], rsp
-    mov [rip + cn_c], rdi
-    mov [rip + cn_fn], rsi
+    push rdi                            // c
+    THREAD_STATE r11
+    push qword ptr [r11 + ST_SIDE_SP]   // the side stack pointer to restore
+    mov [r11 + ST_SIDE_SP], rsp         // lifted code entered from here on builds below this
+    mov [r11 + ST_FN], rsi
     .irp i, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
     movdqu xmm\i, [rdi + 128 + 16 * \i]
     .endr
@@ -26,37 +44,40 @@ _call_native:
     mov r8, [rdi + 64]
     mov r9, [rdi + 72]
     mov r10, [rdi + 80]
-    mov r11, [rdi + 88]
     mov r12, [rdi + 96]
     mov r13, [rdi + 104]
     mov r14, [rdi + 112]
     mov r15, [rdi + 120]
     mov rsp, [rdi + 32]
     mov rdi, [rdi + 56]
-    call [rip + cn_fn]
-    mov [rip + cn_tmp], rdi
-    mov rdi, [rip + cn_c]
-    mov [rdi + 0], rax
-    mov [rdi + 8], rcx
-    mov [rdi + 16], rdx
-    mov [rdi + 24], rbx
-    mov [rdi + 32], rsp
-    mov [rdi + 40], rbp
-    mov [rdi + 48], rsi
-    mov rax, [rip + cn_tmp]
-    mov [rdi + 56], rax
-    mov [rdi + 64], r8
-    mov [rdi + 72], r9
-    mov [rdi + 80], r10
-    mov [rdi + 88], r11
-    mov [rdi + 96], r12
-    mov [rdi + 104], r13
-    mov [rdi + 112], r14
-    mov [rdi + 120], r15
+    call [r11 + ST_FN]
+    THREAD_STATE r11
+    mov r11, [r11 + ST_SIDE_SP]         // our frame: [0] saved side sp, [8] c
+    mov r11, [r11 + 8]
+    mov [r11 + 0], rax
+    mov [r11 + 8], rcx
+    mov [r11 + 16], rdx
+    mov [r11 + 24], rbx
+    mov [r11 + 32], rsp
+    mov [r11 + 40], rbp
+    mov [r11 + 48], rsi
+    mov [r11 + 56], rdi
+    mov [r11 + 64], r8
+    mov [r11 + 72], r9
+    mov [r11 + 80], r10
+    mov qword ptr [r11 + 88], 0         // r11 itself: volatile, gone
+    mov [r11 + 96], r12
+    mov [r11 + 104], r13
+    mov [r11 + 112], r14
+    mov [r11 + 120], r15
     .irp i, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
-    movdqu [rdi + 128 + 16 * \i], xmm\i
+    movdqu [r11 + 128 + 16 * \i], xmm\i
     .endr
-    mov rsp, [rip + cn_host_rsp]
+    THREAD_STATE r11
+    mov rsp, [r11 + ST_SIDE_SP]
+    pop rax
+    mov [r11 + ST_SIDE_SP], rax
+    pop rdi
     pop r15
     pop r14
     pop r13
@@ -65,7 +86,93 @@ _call_native:
     pop rbp
     ret
 
-    .zerofill __DATA,__bss,cn_host_rsp,8,3
-    .zerofill __DATA,__bss,cn_c,8,3
-    .zerofill __DATA,__bss,cn_fn,8,3
-    .zerofill __DATA,__bss,cn_tmp,8,3
+// rt_entry: where a patched original function lands (rt_patch writes `mov r10, <lifted>;
+// mov r11, rt_entry; jmp r11` over its first bytes). [rsp] is the caller's return address.
+    .globl _rt_entry
+_rt_entry:
+    THREAD_STATE r11
+    test r11, r11
+    jz 2f
+1:  lock inc qword ptr [rip + _rt_entries]
+    mov [r11 + ST_FN], r10
+    mov r10, [r11 + ST_SIDE_SP]
+    sub r10, CPU_SIZE                   // the register state, on the side stack
+    and r10, -16
+    mov [r10 + 0], rax
+    mov [r10 + 8], rcx
+    mov [r10 + 16], rdx
+    mov [r10 + 24], rbx
+    mov [r10 + 32], rsp
+    mov [r10 + 40], rbp
+    mov [r10 + 48], rsi
+    mov [r10 + 56], rdi
+    mov [r10 + 64], r8
+    mov [r10 + 72], r9
+    mov qword ptr [r10 + 80], 0         // r10 and r11 carry the entry itself
+    mov qword ptr [r10 + 88], 0
+    mov [r10 + 96], r12
+    mov [r10 + 104], r13
+    mov [r10 + 112], r14
+    mov [r10 + 120], r15
+    .irp i, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+    movdqu [r10 + 128 + 16 * \i], xmm\i
+    .endr
+    mov rsp, r10
+    push r11
+    push r10                            // c; rsp stays 16-byte aligned
+    mov rdi, r10
+    call [r11 + ST_FN]
+    pop r11                             // c
+    .irp i, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+    movdqu xmm\i, [r11 + 128 + 16 * \i]
+    .endr
+    mov rax, [r11 + 0]
+    mov rcx, [r11 + 8]
+    mov rdx, [r11 + 16]
+    mov rbx, [r11 + 24]
+    mov rbp, [r11 + 40]
+    mov rsi, [r11 + 48]
+    mov rdi, [r11 + 56]
+    mov r8, [r11 + 64]
+    mov r9, [r11 + 72]
+    mov r10, [r11 + 80]
+    mov r12, [r11 + 96]
+    mov r13, [r11 + 104]
+    mov r14, [r11 + 112]
+    mov r15, [r11 + 120]
+    mov rsp, [r11 + 32]                 // the lifted ret popped the return address;
+    sub rsp, 8                          // it is still in its slot
+    ret
+
+2:  // First lifted call on this thread: set up its state (Windows code has no red zone, so the
+    // stack below rsp is ours; 8 pushes + 104 keep the SysV call 16-byte aligned).
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    sub rsp, 104
+    .irp i, 0,1,2,3,4,5
+    movdqu [rsp + 16 * \i], xmm\i
+    .endr
+    call _rt_thread_init
+    .irp i, 0,1,2,3,4,5
+    movdqu xmm\i, [rsp + 16 * \i]
+    .endr
+    add rsp, 104
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    THREAD_STATE r11
+    jmp 1b
+
+    .zerofill __DATA,__bss,_rt_entries,8,3
+    .globl _rt_entries

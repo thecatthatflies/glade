@@ -112,8 +112,15 @@ static inline int f_pf(int k, uint64_t a, uint64_t b, uint64_t r, int sz) {
 // the original machine code (rt/call_native_x86.S).
 void rt_call(cpu_t *c, uint64_t target);
 // Calls original x86-64 code with exactly the registers in c (c->gpr[RSP] is the stack pointer
-// before the call), and stores the registers it returns with back into c.
+// before the call), and stores the registers it returns with back into c. Reentrant.
 void call_native(cpu_t *c, uint64_t fn);
+// Per-thread state for crossing between lifted and original code (call_native_x86.S).
+typedef struct { uint64_t side_sp, fn; } rt_thread;
+rt_thread *rt_thread_init(void);
+// Patching original functions to run their lifted versions.
+#define RT_PATCH_SIZE 23
+int rt_patch(uint64_t va, lifted_fn f);
+extern uint64_t rt_entries;                  // entries into lifted code from original code
 // The lifted functions: generated, sorted by address.
 typedef struct { uint64_t va; lifted_fn fn; } lifted_entry;
 extern const lifted_entry lifted_table[];
