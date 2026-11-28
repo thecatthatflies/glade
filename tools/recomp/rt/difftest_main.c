@@ -113,6 +113,7 @@ typedef struct {
     int sig;                                 // 0: ran; else the signal it died of
     cpu_t cpu;
     uint64_t scratch, stack, globals;        // hashes of memory afterwards
+    uint8_t scratch_bytes[SCRATCH_SIZE];     // for reporting where it differs
 } outcome;
 
 static uint64_t hash(const uint8_t *p, size_t n) {
@@ -124,26 +125,29 @@ static uint64_t hash(const uint8_t *p, size_t n) {
 // Runs one side of a trial in a fork of the current state, so whatever it changes (heap,
 // allocator, statics) is gone afterwards and both sides start from exactly the same process.
 static outcome run_forked(const cpu_t *c0, uint64_t va, lifted_fn f) {
-    outcome o = {0};
+    static outcome o;
+    memset(&o, 0, sizeof o);
     int fd[2];
     if (pipe(fd)) { o.sig = -1; return o; }
     pid_t pid = fork();
     if (pid == 0) {
         close(fd[0]);
         alarm(5);
-        outcome r = {0};
+        static outcome r;
         r.cpu = *c0;
         uint64_t rsp0 = c0->gpr[RSP];
         r.sig = run(&r.cpu, va, f);
         size_t live = (size_t)(rsp0 - (uint64_t)(uintptr_t)stack);
         r.scratch = hash(scratch, SCRATCH_SIZE);
+        memcpy(r.scratch_bytes, scratch, SCRATCH_SIZE);
         r.stack = hash(stack + live, STACK_SIZE - live);   // below the caller's rsp is a dead frame
         r.globals = hash((uint8_t *)(uintptr_t)data_va, data_size);
         write(fd[1], &r, sizeof r);
         _exit(0);
     }
     close(fd[1]);
-    ssize_t got = read(fd[0], &o, sizeof o);
+    ssize_t got = 0;
+    for (ssize_t n; got < (ssize_t)sizeof o && (n = read(fd[0], (uint8_t *)&o + got, sizeof o - got)) > 0;) got += n;
     close(fd[0]);
     int st; waitpid(pid, &st, 0);
     if (got != (ssize_t)sizeof o) { memset(&o, 0, sizeof o); o.sig = WIFSIGNALED(st) ? WTERMSIG(st) : -1; }
@@ -174,8 +178,19 @@ static int compare(const outcome *a, const outcome *b, uint64_t va, int trial) {
         }
     }
     for (int i = 0; i < 16; i++)
-        if ((i == 0 || i >= 6) && memcmp(a->cpu.xmm[i], b->cpu.xmm[i], 16)) { MISMATCH(); printf(" xmm%d", i); }
-    if (a->scratch != b->scratch) { MISMATCH(); printf(" scratch-memory"); }
+        if ((i == 0 || i >= 6) && memcmp(a->cpu.xmm[i], b->cpu.xmm[i], 16)) {
+            uint64_t x[2], y[2]; memcpy(x, a->cpu.xmm[i], 16); memcpy(y, b->cpu.xmm[i], 16);
+            MISMATCH(); printf(" xmm%d %llx:%llx/%llx:%llx", i, (unsigned long long)x[1], (unsigned long long)x[0], (unsigned long long)y[1], (unsigned long long)y[0]);
+        }
+    if (a->scratch != b->scratch) {
+        MISMATCH(); printf(" scratch-memory");
+        int shown = 0;
+        for (int i = 0; i < SCRATCH_SIZE && shown < 4; i += 8)
+            if (memcmp(a->scratch_bytes + i, b->scratch_bytes + i, 8)) {
+                uint64_t x, y; memcpy(&x, a->scratch_bytes + i, 8); memcpy(&y, b->scratch_bytes + i, 8);
+                printf(" [+%x] %llx/%llx", i, (unsigned long long)x, (unsigned long long)y); shown++;
+            }
+    }
     if (a->stack != b->stack) { MISMATCH(); printf(" stack"); }
     if (a->globals != b->globals) { MISMATCH(); printf(" globals"); }
 #undef MISMATCH
@@ -188,11 +203,12 @@ static int test_function(uint64_t va, lifted_fn f, int trials) {
     for (int t = 0; t < trials; t++) {
         cpu_t c0;
         setup(&c0, va ^ ((uint64_t)t << 40));
-        outcome a = run_forked(&c0, va, NULL);
+        static outcome a, a2, b;
+        a = run_forked(&c0, va, NULL);
         if (a.sig) { skip++; continue; }
-        outcome a2 = run_forked(&c0, va, NULL);     // the original against itself: timers, randomness
+        a2 = run_forked(&c0, va, NULL);     // the original against itself: timers, randomness
         if (a2.sig || !same(&a, &a2)) { skip++; continue; }
-        outcome b = run_forked(&c0, va, f);
+        b = run_forked(&c0, va, f);
         if (b.sig) { printf("  %llx trial %d: lifted code died of signal %d, the original ran\n", (unsigned long long)va, t, b.sig); fail++; continue; }
         if (compare(&a, &b, va, t)) pass++; else fail++;
     }

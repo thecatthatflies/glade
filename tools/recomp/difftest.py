@@ -57,7 +57,7 @@ def main():
         f.write('#include "recomp.h"\n')
         for start, end in sorted(funcs):
             try:
-                f.write(lift.lift_function(a.dll, start, end, insns[start]))
+                f.write(lift.lift_function(a.dll, start, end, insns[start], pe))
                 lifted.append(start)
             except lift.Unsupported as e:
                 why[str(e).split(" ")[0] + (" " + str(e).split(" ")[1] if str(e).startswith("operand") else "")] += 1
@@ -76,8 +76,10 @@ def main():
                         "-DDIFFTEST_MOD", f"-I{rt}", f"-I{os.path.join(HERE, '..', 'mods')}", *srcs,
                         "-o", os.path.join(mods, "difftest.dylib")], check=True)
         res = os.path.join(out, "results.txt")
+        # One malloc magazine and no nano zone: otherwise where an allocation lands depends on the
+        # CPU core the forked copy happens to run on, and the two sides of a trial disagree.
         env = dict(os.environ, WISPS_MUTE="1", WISPS_MODS_DIR=mods, DIFFTEST_FRAME=str(a.in_game),
-                   DIFFTEST_TRIALS=str(a.trials), DIFFTEST_OUT=res)
+                   DIFFTEST_TRIALS=str(a.trials), DIFFTEST_OUT=res, MallocMaxMagazines="1", MallocNanoZone="0")
         player = os.path.join(ROOT, "build/WotW.app/Contents/MacOS/UnityPlayer")
         subprocess.run([player, "-screen-fullscreen", "0", "-screen-width", "640", "-screen-height", "360",
                         "-logFile", os.path.join(out, "game.log")], env=env, timeout=3600)
