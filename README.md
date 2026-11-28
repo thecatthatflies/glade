@@ -34,7 +34,21 @@ along the way) and [PLAN.md](PLAN.md) (roadmap and progress log).
 
 Since then: Metal graphics, Wwise sound through CoreAudio, keyboard input and saves work through
 the intro, title screen, menus and the prologue, and an installer builds the app from your copy.
-Not yet: controllers (untested), the arm64 recompilation.
+Controllers go through macOS's GameController framework (tested with a simulated pad only).
+Ultrawide fills the window with no letterboxing, and the game runs at about 120 fps on an M3 Pro
+under Rosetta. Not yet: the arm64 recompilation.
+
+## Mods
+
+The game loads native mods: put a mod's `.dylib` in
+`~/Library/Application Support/Ori WotW/Mods/` and start it (`WISPS_NO_MODS=1` starts without
+them). `tools/mods/wisps_mod.h` is the API and `tools/mods/build_mod.sh` builds one. The example,
+`tools/mods/examples/framecap.c`, caps the frame rate (the game runs uncapped by default):
+
+```sh
+tools/mods/build_mod.sh --install tools/mods/examples/framecap.c
+echo 60 > ~/Library/Application\ Support/Ori\ WotW/Mods/framecap.txt     # or: echo vsync
+```
 
 ## What you need
 

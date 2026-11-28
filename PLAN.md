@@ -382,3 +382,16 @@ display scale, and the Mac player honours them. A plain launch (no arguments) go
 the display's native resolution, no Unity resolution dialog; the title screen runs at about
 180 fps there with dynamic resolution on. Still open in step 6: checking every option in the
 game's menus on macOS, ultrawide, and mod support.
+
+### 2026-11-28: ultrawide, mods, App Nap, real frame rates (roadmap step 6)
+- Ultrawide: a 2560x1080 window renders the title screen edge to edge at 21:9, no letterboxing.
+- Mods: the bridge loads native dylibs from `~/Library/Application Support/Ori WotW/Mods`
+  (`tools/mods/`: API header, build script, an example that caps the frame rate or turns vsync
+  on). Tested: a 45 and a 60 fps cap hold, vsync locks to the display's 120 Hz.
+- The frame-rate readout was wrong: Moon's profiler hook, the bridge's per-frame tick, runs
+  twice a frame once the title screen is up. It now counts `Time.frameCount`. Measured again
+  (uncapped, M3 Pro, Rosetta, 1280x720 window): the title screen and the prologue run at a
+  steady ~119 fps, the display's 120 Hz. The earlier figures in this log were hook counts.
+- App Nap: with a frame cap, after ~30 s without focus macOS coalesced the player's frame timer
+  and a 60 fps cap fell to ~17 fps. The bridge now holds a latency-critical activity.
+Step 6 left: going through every option in the game's own menus on macOS.
