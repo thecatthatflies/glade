@@ -87,6 +87,8 @@ def parse_operand(text, next_va):
         base = index = None
         scale, sign, rip = 1, 1, False
         for part in terms:
+            if part == "":                   # a leading sign: "[-0x40 + rax]"
+                continue
             if part == "+":
                 sign = 1
             elif part == "-":
@@ -102,7 +104,10 @@ def parse_operand(text, next_va):
                 else:
                     index = REGS[part][0]
             else:
-                disp += sign * int(part, 0)
+                try:
+                    disp += sign * int(part, 0)
+                except ValueError:
+                    raise Unsupported(f"operand {t!r}")    # data decoded as code (e.g. "r18")
         if rip:
             return Operand("mem", size, addr=f"0x{(next_va + disp) & (2**64 - 1):x}ull")
         parts = []
@@ -632,7 +637,10 @@ def lift_function(dll, start, end, insns=None, pe=None):
                 body.append(f"  L_{va:x}: ;")
             locked = True
             continue
-        stmt = lift_insn(va, mn, ops, next_va, labels, locked)
+        try:
+            stmt = lift_insn(va, mn, ops, next_va, labels, locked)
+        except (KeyError, ValueError, IndexError, AttributeError) as e:
+            raise Unsupported(f"can't decode {mn} {ops} ({type(e).__name__})")
         if locked and va in targets:
             raise Unsupported("jump into a locked instruction")
         locked = False

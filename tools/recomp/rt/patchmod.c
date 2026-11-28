@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "recomp.h"
 #include "wisps_mod.h"
@@ -19,9 +20,18 @@ int wisps_mod_init(const wisps_mod_api *api) {
     uint64_t (**fixup)(uint64_t, uint64_t) = dlsym(RTLD_DEFAULT, "wisps_seh_return_fixup");
     if (!fixup) { say("the bridge has no exception unwinder hook; not patching"); return 1; }
     *fixup = rt_return_fixup;
-    unsigned n = 0;
-    for (unsigned i = 0; i < patch_count; i++)
-        if (rt_patch(patch_list[i], rt_lookup(patch_list[i])) == 0) n++;
+    // PATCH_RANGE="lo:hi" patches only patch_list[lo..hi), PATCH_SKIP="i,j,..." leaves those out:
+    // for bisecting (tools/recomp/find_culprit.py).
+    unsigned lo = 0, hi = patch_count, n = 0;
+    const char *range = getenv("PATCH_RANGE"), *skip = getenv("PATCH_SKIP");
+    if (range) { lo = (unsigned)atoi(range); if (strchr(range, ':')) hi = (unsigned)atoi(strchr(range, ':') + 1); }
+    if (hi > patch_count) hi = patch_count;
+    for (unsigned i = lo; i < hi; i++) {
+        int skipped = 0;
+        for (const char *q = skip; q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL)
+            if ((unsigned)atoi(q) == i) { skipped = 1; break; }
+        if (!skipped && rt_patch(patch_list[i], rt_lookup(patch_list[i])) == 0) n++;
+    }
     say("%u of %u functions now run lifted code (%u lifted in all)", n, patch_count, lifted_count);
     return 0;
 }

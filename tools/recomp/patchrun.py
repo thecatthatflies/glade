@@ -64,6 +64,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--seconds", type=int, default=150)
     ap.add_argument("--va", nargs="*", default=[], help="also lift and patch the functions containing these addresses")
+    ap.add_argument("--build-only", action="store_true", help="build the mod, don't play")
     a = ap.parse_args()
     pe = fo.PE(a.dll)
     bounds = {pe.base + s: pe.base + e for s, e in pe.funcs}
@@ -113,6 +114,8 @@ def main():
                     f"-I{rt}", f"-I{os.path.join(HERE, '..', 'mods')}", os.path.join(out, "lifted.c"),
                     os.path.join(rt, "rt.c"), os.path.join(rt, "call_native_x86.S"), os.path.join(rt, "patchmod.c"),
                     "-o", os.path.join(out, "mods", "lifted.dylib")], check=True)
+    if a.build_only:
+        return
     env = dict(os.environ, WISPS_FPS="1", WISPS_MODS_DIR=os.path.join(out, "mods"), WISPS_PRESS_KEY=KEYS)
     log = os.path.join(out, "game.log")
     player = os.path.join(ROOT, "build/WotW.app/Contents/MacOS/UnityPlayer")
