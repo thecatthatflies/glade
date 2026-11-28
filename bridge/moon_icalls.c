@@ -50,7 +50,7 @@ enum {
     B_MOON_READY = 1u << 0, B_HIDDEN1 = 1u << 1, B_HIDDEN2 = 1u << 2, B_HIDDEN3 = 1u << 3,
     B_EN_KNOWN = 1u << 4, B_USER_EN = 1u << 5, B_DISABLE_SIM = 1u << 6, B_HAS_BOUNDS = 1u << 7,
     B_CLIP_CACHE = 1u << 8, B_FILTER_JOINTS = 1u << 9, B_OPT_ANIM = 1u << 10, B_OPT_3D = 1u << 11,
-    B_ROOT_ONLY = 1u << 12, B_READY_SET = 1u << 13,
+    B_ROOT_ONLY = 1u << 12, B_READY_SET = 1u << 13, B_STASH_READ = 1u << 14,
 };
 #define B_HIDDEN (B_HIDDEN1 | B_HIDDEN2 | B_HIDDEN3)
 
@@ -194,10 +194,27 @@ static WINAPI void go_hide1(void *go, u8 v) { hide_hierarchy(go, B_HIDDEN1, v); 
 static WINAPI void go_hide2(void *go, u8 v) { hide_hierarchy(go, B_HIDDEN2, v); }
 static WINAPI void go_hide3(void *go, u8 v) { hide_hierarchy(go, B_HIDDEN3, v); }
 
-static WINAPI float ren_get_offset_z(void *r) { props *p = state(r, 0); return p ? p->offset_z : 0; }
-static WINAPI void ren_set_offset_z(void *r, float v) { props *p = state(r, 1); if (p) p->offset_z = v; }
-static WINAPI uint32_t ren_get_cull(void *r) { props *p = state(r, 0); return p ? p->culling_mask : 0; }
-static WINAPI void ren_set_cull(void *r, uint32_t v) { props *p = state(r, 1); if (p) p->culling_mask = v; }
+// A renderer's serialized m_CullingCategoryMask and m_OffsetZ: the data converter keeps them in
+// the unused dynamic lightmap scale/offset (tools/moonclasses.py, renderer()), x = mask bits,
+// y = offset Z, w = 1234.5. Read once into the side table; scripts may change them afterwards.
+static props *ren_state(void *r) {
+    props *p = state(r, 1);
+    if (p && !(p->bits & B_STASH_READ)) {
+        p->bits |= B_STASH_READ;
+        MAC(get_st, void (*)(void *, int, float *), "Renderer::GetLightmapST_Injected");
+        float st[4] = {0};
+        get_st(r, 1, st);                        // LightmapType.DynamicLightmap
+        if (st[3] == 1234.5f) {
+            memcpy(&p->culling_mask, &st[0], 4);
+            p->offset_z = st[1];
+        }
+    }
+    return p;
+}
+static WINAPI float ren_get_offset_z(void *r) { props *p = ren_state(r); return p ? p->offset_z : 0; }
+static WINAPI void ren_set_offset_z(void *r, float v) { props *p = ren_state(r); if (p) p->offset_z = v; }
+static WINAPI uint32_t ren_get_cull(void *r) { props *p = ren_state(r); return p ? p->culling_mask : 0; }
+static WINAPI void ren_set_cull(void *r, uint32_t v) { props *p = ren_state(r); if (p) p->culling_mask = v; }
 static WINAPI void ren_get_bounds(void *r, float *out) {
     props *p = state(r, 0);
     if (p && (p->bits & B_HAS_BOUNDS)) memcpy(out, p->bounds, 24); else memset(out, 0, 24);
@@ -908,6 +925,126 @@ static void *no_cull_for(void *main, int32_t layers) {
         if (no_cull_pairs[i].main == main && !(layers & ~no_cull_pairs[i].mask)) return no_cull_pairs[i].all;
     return NULL;
 }
+// ---- Moon's renderer culling categories ----------------------------------------------------
+// Moon's native culling also sorts visible renderers into the categories the pipeline asks for
+// in ScriptableCullingParameters.rendererCulling (water, lights, god rays, emissives, ...), per
+// depth slice where asked, and hands them over as renderer instance ids through
+// CullResults.visibleRendererCategories and onRendererCategoriesReady. Stock culling has no
+// categories, so this rebuilds them after the stock cull: renderers with a category mask that are
+// enabled, on a culled layer and inside the frustum. The game pre-allocates the result array and
+// each category's slice array; the id arrays are allocated here.
+typedef struct { int32_t unique, missed; Arr *slices; } cat_result;   // RendererCullingCategoryResults
+typedef struct { int32_t count, pad; Arr *ids; } cat_slice;           // .Slice
+static int instance_id(void *obj) {
+    MAC(id_offset, int (*)(void), "Object::GetOffsetOfInstanceIDInCPlusPlusObject");
+    static int off = -1;
+    if (off < 0) off = id_offset();
+    uint8_t *native = *(uint8_t **)((uint8_t *)obj + 0x10);   // Object.m_CachedPtr
+    return native ? *(int32_t *)(native + off) : 0;
+}
+static Arr *int_array(Arr *old, int n) {
+    if (old && (int)old->length >= n) return old;
+    DLL(get_corlib, void *(WINAPI *)(void), "il2cpp_get_corlib");
+    DLL(class_from_name, void *(WINAPI *)(void *, const char *, const char *), "il2cpp_class_from_name");
+    DLL(array_new, Arr *(WINAPI *)(void *, uintptr_t), "il2cpp_array_new");
+    static void *int_class;
+    if (!int_class) int_class = class_from_name(get_corlib(), "System", "Int32");
+    return array_new(int_class, (uintptr_t)(n > 16 ? n : 16));
+}
+typedef struct { void *r; uint32_t mask; float zmin, zmax; } cat_candidate;
+static void fill_categories(const uint8_t *moon_params, const uint8_t *stock_params, uint8_t *moon_results) {
+    Arr *out = *(Arr **)(moon_results + 0x18);
+    const uint8_t *rc = moon_params + 0x624;
+    int ncat = *(const int32_t *)(rc + 0xA0);
+    if (!out || ncat <= 0) return;
+    // Candidates: renderers with a category mask, refreshed once a frame.
+    static cat_candidate *cand; static int ncand, cap_cand, cand_frame = -1;
+    if (cand_frame != g_frame) {
+        cand_frame = g_frame;
+        ncand = 0;
+        MAC(find_all, void *(*)(void *), "Object::FindObjectsOfType");
+        Arr *all = find_all(renderer_type());
+        for (int i = 0; i < ARRN(all); i++) {
+            void *r = AREL(all, void *, i);
+            uint32_t m = ren_get_cull(r);
+            if (!m) continue;
+            if (ncand == cap_cand) { cap_cand = cap_cand ? 2 * cap_cand : 256; cand = realloc(cand, cap_cand * sizeof *cand); }
+            cand[ncand++] = (cat_candidate){r, m, 0, 0};
+        }
+    }
+    // Visible ones: enabled, not hidden by Moon, layer in the culling mask, bounds in the frustum.
+    MAC(r_enabled, u8 (*)(void *), "Renderer::get_enabled");
+    MAC(r_bounds, void (*)(void *, float *), "Renderer::get_bounds_Injected");
+    MAC(get_go, void *(*)(void *), "Component::get_gameObject");
+    MAC(go_layer, int (*)(void *), "GameObject::get_layer");
+    uint32_t layers = *(const uint32_t *)(stock_params + 0xC4);
+    int nplanes = *(const int32_t *)(stock_params + 0xC0);
+    const float *planes = (const float *)(stock_params + 0x20);
+    static cat_candidate *vis; static int cap_vis;
+    if (cap_vis < ncand) { cap_vis = ncand; vis = realloc(vis, cap_vis * sizeof *vis); }
+    int nvis = 0;
+    for (int i = 0; i < ncand; i++) {
+        void *r = cand[i].r;
+        props *p = state(r, 0);
+        if (!r_enabled(r) || (p && (p->bits & B_HIDDEN))) continue;
+        if (!(layers & (1u << go_layer(get_go(r))))) continue;
+        float b[6];
+        r_bounds(r, b);                          // center xyz, extents xyz
+        int inside = 1;
+        for (int k = 0; k < nplanes && inside; k++) {
+            const float *pl = planes + 4 * k;
+            float d = pl[0] * b[0] + pl[1] * b[1] + pl[2] * b[2] + pl[3];
+            float rad = fabsf(pl[0]) * b[3] + fabsf(pl[1]) * b[4] + fabsf(pl[2]) * b[5];
+            if (d + rad < 0) inside = 0;
+        }
+        if (!inside) continue;
+        vis[nvis++] = (cat_candidate){r, cand[i].mask, b[2] - b[5], b[2] + b[5]};
+    }
+    // Slices: z boundaries, far to near; slice k is [z[k+1], z[k]], the last one everything nearer.
+    int nz = *(const int32_t *)(rc + 0xA4 + 0x1C);
+    const float *z = (const float *)(rc + 0xA4);
+    static int *ids; static int cap_ids;
+    if (cap_ids < nvis + 1) { cap_ids = nvis + 64; ids = realloc(ids, cap_ids * sizeof *ids); }
+    for (int c = 0; c < ncat && c < (int)out->length; c++) {
+        cat_result *res = &AREL(out, cat_result, c);
+        uint32_t mask = ((const uint32_t *)rc)[c];
+        int per_slice = rc[0x50 + c];
+        int nslices = ARRN(res->slices);
+        int unique = 0;
+        for (int s = 0; s < nslices; s++) {
+            cat_slice *sl = &AREL(res->slices, cat_slice, s);
+            int n = 0;
+            float hi = per_slice && s < nz ? z[s] : INFINITY, lo = per_slice && s + 1 < nz ? z[s + 1] : -INFINITY;
+            for (int i = 0; i < nvis; i++) {
+                if (!(vis[i].mask & mask)) continue;
+                if (per_slice && (vis[i].zmax < lo || vis[i].zmin > hi)) continue;
+                ids[n++] = instance_id(vis[i].r);
+            }
+            sl->ids = int_array(sl->ids, n);
+            memcpy(sl->ids->data, ids, n * sizeof *ids);
+            sl->count = n;
+            if (!per_slice || s == 0) unique += 0;
+        }
+        for (int i = 0; i < nvis; i++) if (vis[i].mask & mask) unique++;
+        res->unique = unique;
+        res->missed = 0;
+        if (tracing())
+            fprintf(stderr, "[trace %d]   category %d (%#x): %d visible\n", g_frame, c, mask, unique);
+    }
+    // onRendererCategoriesReady(visibleRendererCategories)
+    void *cb = *(void **)(moon_results + 0x20);
+    if (cb) {
+        DLL(obj_class, void *(WINAPI *)(void *), "il2cpp_object_get_class");
+        DLL(get_method, void *(WINAPI *)(void *, const char *, int), "il2cpp_class_get_method_from_name");
+        DLL(invoke, void *(WINAPI *)(void *, void *, void **, void **), "il2cpp_runtime_invoke");
+        static void *invoke_method;
+        if (!invoke_method) invoke_method = get_method(obj_class(cb), "Invoke", 1);
+        void *args[1] = {out}, *exc = NULL;
+        if (invoke_method) invoke(invoke_method, cb, args, &exc);
+        if (exc) fprintf(stderr, "[moon] onRendererCategoriesReady threw\n");
+    }
+}
+
 static void (*real_cull)(void *, void *, void *);
 static WINAPI void ov_cull(uint8_t *moon_params, void *render_loop, uint8_t *moon_results) {
     uint8_t params[STOCK_CULLPARAMS] __attribute__((aligned(16)));
@@ -920,6 +1057,16 @@ static WINAPI void ov_cull(uint8_t *moon_params, void *render_loop, uint8_t *moo
         fprintf(stderr, "[trace %d]   camera at (%g %g %g) ortho %d\n", g_frame, cp[0], cp[1], cp[2], *(int32_t *)params);
         for (int k = 0; k < *(int32_t *)(params + 0xC0) && k < 10; k++)
             fprintf(stderr, "[trace %d]   plane %d (%g %g %g) %g\n", g_frame, k, pl[4 * k], pl[4 * k + 1], pl[4 * k + 2], pl[4 * k + 3]);
+    }
+    if (tracing()) {                                     // Moon's rendererCulling: requested categories, slices
+        const uint8_t *rc = moon_params + 0x624;
+        int n = *(const int32_t *)(rc + 0xA0), ns = *(const int32_t *)(rc + 0xA4 + 0x1C);
+        for (int k = 0; k < n && k < 16; k++)
+            fprintf(stderr, "[trace %d]   category %d mask %#x list %d perSlice %d slices %d\n", g_frame, k, ((const uint32_t *)rc)[k],
+                    rc[0x40 + k], rc[0x50 + k], ((const int32_t *)(rc + 0x60))[k]);
+        fprintf(stderr, "[trace %d]   slice z:", g_frame);
+        for (int k = 0; k < ns && k < 7; k++) fprintf(stderr, " %g", ((const float *)(rc + 0xA4))[k]);
+        fprintf(stderr, "  results array %p callback %p\n", *(void **)(moon_results + 0x18), *(void **)(moon_results + 0x20));
     }
     if (getenv("WISPS_NO_OCCLUSION")) *cull_flags &= ~2;   // debugging: CullFlag.OcclusionCull off
     void *results[5] = {
@@ -947,6 +1094,7 @@ static WINAPI void ov_cull(uint8_t *moon_params, void *render_loop, uint8_t *moo
     }
     real_cull(params, render_loop, results);
     no_cull_note(results[3], no_cull_result, no_cull);
+    if (!getenv("WISPS_NO_CATEGORIES")) fill_categories(moon_params, params, moon_results);
     memcpy(moon_results, results, 3 * sizeof(void *));
     *(void **)(moon_results + 0x28) = results[3];
     *(void **)(moon_results + 0x30) = results[4];
