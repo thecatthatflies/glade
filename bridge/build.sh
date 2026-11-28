@@ -11,7 +11,7 @@ python3 bridge/gen_bridge.py "$L" bridge/il2cpp_forward.c >/dev/null
 clang -arch x86_64 -O1 -g -dynamiclib -fvisibility=hidden -Wall -Wno-unused-function \
   -I"$L" -Ibridge \
   -install_name @rpath/GameAssembly.dylib \
-  bridge/bridge.c bridge/callbacks.c bridge/il2cpp_forward.c bridge/icall_thunks.c bridge/typed_icalls.c bridge/moon_icalls.c bridge/watch.c \
+  bridge/bridge.c bridge/callbacks.c bridge/il2cpp_forward.c bridge/icall_thunks.c bridge/typed_icalls.c bridge/moon_icalls.c bridge/watch.c bridge/rtdump.c \
   loader/pe.c loader/teb.c loader/shims.c loader/sync.c loader/files.c loader/threads.c loader/misc.c loader/net.c loader/seh.c loader/seh_asm.S loader/plugins.c \
-  -o bridge/GameAssembly.dylib
+  -lz -o bridge/GameAssembly.dylib
 echo "built bridge/GameAssembly.dylib ($(nm -gU bridge/GameAssembly.dylib | grep -c ' _il2cpp_') il2cpp exports)"
