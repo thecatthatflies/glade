@@ -434,3 +434,12 @@ How it gets to a native arm64 game, each stage verified before the next:
    the runtime's type encodings); callbacks and Unity's own Objective-C classes get trampolines
    back into lifted code. Rosetta is no longer involved.
 Everything is generated on the player's Mac from their own files at install time, into build/.
+
+### 2026-11-28: the lifter's first run (roadmap step 5, stage 1)
+`tools/recomp/lift.py` lifts x86-64 functions to C; `tools/recomp/difftest.py` checks lifted
+functions against the original code on random inputs (registers, scratch memory, the caller's
+stack and the DLL's globals must match). On a random sample of 300 functions: 199 lift (66%),
+every one that could run matched (15), none differed. Not lifted yet: SSE (most of the rest),
+switch tables, lock/rep prefixes. Most functions can't run in the bare harness because IL2CPP's
+globals are null there. Next: run the differential test in a forked copy of the running game,
+where the runtime is set up, and add SSE.
