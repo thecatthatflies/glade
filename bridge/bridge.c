@@ -278,6 +278,13 @@ static void on_crash(int sig, siginfo_t *si, void *uc_) {
     uintptr_t rip = uc->uc_mcontext->__ss.__rip, rsp = uc->uc_mcontext->__ss.__rsp, rbp = uc->uc_mcontext->__ss.__rbp;
     char l[256]; label(rip, l, sizeof l);
     fprintf(stderr, "\n[crash] signal %d at %s, fault address %p, rsp %#lx\n", sig, l, si->si_addr, (unsigned long)rsp);
+    _STRUCT_X86_THREAD_STATE64 *r = &uc->uc_mcontext->__ss;
+    fprintf(stderr, "[crash] rip %#llx rax %#llx rbx %#llx rcx %#llx rdx %#llx rsi %#llx rdi %#llx rbp %#llx\n"
+                    "[crash] r8 %#llx r9 %#llx r10 %#llx r11 %#llx r12 %#llx r13 %#llx r14 %#llx r15 %#llx\n",
+            r->__rip, r->__rax, r->__rbx, r->__rcx, r->__rdx, r->__rsi, r->__rdi, r->__rbp,
+            r->__r8, r->__r9, r->__r10, r->__r11, r->__r12, r->__r13, r->__r14, r->__r15);
+    { Dl_info di; if (dladdr((void *)rip, &di) && di.dli_saddr)
+        fprintf(stderr, "[crash] %s+%#lx in %s\n", di.dli_sname ? di.dli_sname : "?", (unsigned long)(rip - (uintptr_t)di.dli_saddr), di.dli_fname); }
     uintptr_t *fp = (uintptr_t *)rbp;
     for (int i = 0; i < 64 && fp && ((uintptr_t)fp & 7) == 0; i++) {
         uintptr_t ret = fp[1]; label(ret, l, sizeof l);
