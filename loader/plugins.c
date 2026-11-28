@@ -146,15 +146,32 @@ static const WCHAR *rooted(const WCHAR *p, WCHAR *buf, size_t n) {
 static WINAPI int set_base_path(const WCHAR *p) { WCHAR b[1024]; return real_set_base_path(rooted(p, b, 1024)); }
 static WINAPI int add_base_path(const WCHAR *p) { WCHAR b[1024]; return real_add_base_path(rooted(p, b, 1024)); }
 static WINAPI int set_decoded_bank_path(const WCHAR *p) { WCHAR b[1024]; return real_set_decoded_bank_path(rooted(p, b, 1024)); }
+// Diagnostics (WISPS_TRACE_PLUGINS): the output API the game asks for and what Init returns.
+typedef void (WINAPI *set_api_fn)(void *, int);
+typedef int (WINAPI *init_fn)(void *);
+static set_api_fn real_set_api;
+static init_fn real_init;
+static WINAPI void set_api(void *settings, int api) {
+    fprintf(stderr, "[plugins] Wwise eAudioAPI = %#x\n", api);
+    real_set_api(settings, api);
+}
+static WINAPI int wwise_init(void *settings) {
+    int r = real_init(settings);
+    fprintf(stderr, "[plugins] Wwise Init -> %d\n", r);
+    return r;
+}
 
 void *plugins_export(void *mod, const char *name, int *is_plugin) {
     plugin_module *m = by_base(mod);
     *is_plugin = m != NULL;
     void *fn = m ? pe_export(&m->img, name) : NULL;
+    if (m && getenv("WISPS_TRACE_PLUGIN_EXPORTS")) fprintf(stderr, "[plugins] %s!%s%s\n", m->name, name, fn ? "" : " (missing)");
     if (!fn) return fn;
     if (!strcmp(name, "CSharp_SetBasePath")) { real_set_base_path = fn; return (void *)set_base_path; }
     if (!strcmp(name, "CSharp_AddBasePath")) { real_add_base_path = fn; return (void *)add_base_path; }
     if (!strcmp(name, "CSharp_SetDecodedBankPath")) { real_set_decoded_bank_path = fn; return (void *)set_decoded_bank_path; }
+    if (getenv("WISPS_TRACE_PLUGINS") && !strcmp(name, "CSharp_AkPlatformInitSettings_eAudioAPI_set")) { real_set_api = fn; return (void *)set_api; }
+    if (getenv("WISPS_TRACE_PLUGINS") && !strcmp(name, "CSharp_Init")) { real_init = fn; return (void *)wwise_init; }
     return fn;
 }
 
@@ -194,9 +211,15 @@ WINAPI intptr_t s_CallWindowProcW(void *p, void *w, unsigned m, uintptr_t wp, in
 }
 // ole32
 WINAPI int32_t s_PropVariantClear(void *pv) { if (pv) memset(pv, 0, 24); return 0; }
-// No COM classes yet (Wwise asks for the MMDevice enumerator to find audio outputs).
+// COM classes: only the MMDevice enumerator (Wwise's WASAPI output, wasapi.c).
+int wasapi_create(const void *clsid, const void *iid, void **out);   // wasapi.c
 WINAPI int32_t s_CoCreateInstance(const void *clsid, void *outer, DWORD ctx, const void *iid, void **out) {
-    (void)clsid; (void)outer; (void)ctx; (void)iid;
+    (void)outer; (void)ctx;
+    if (getenv("WISPS_TRACE_PLUGINS")) {
+        const uint32_t *g = clsid;
+        fprintf(stderr, "[plugins] CoCreateInstance {%08X-...} %08X%08X%08X\n", g[0], g[1], g[2], g[3]);
+    }
+    if (out && wasapi_create(clsid, iid, out)) return 0;   // the WASAPI device enumerator (CoreAudio)
     if (out) *out = NULL;
     return (int32_t)0x80040154;              // REGDB_E_CLASSNOTREG
 }

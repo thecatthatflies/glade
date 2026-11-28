@@ -12,6 +12,6 @@ clang -arch x86_64 -O1 -g -dynamiclib -fvisibility=hidden -Wall -Wno-unused-func
   -I"$L" -Ibridge \
   -install_name @rpath/GameAssembly.dylib \
   bridge/bridge.c bridge/callbacks.c bridge/il2cpp_forward.c bridge/icall_thunks.c bridge/typed_icalls.c bridge/moon_icalls.c bridge/watch.c bridge/rtdump.c bridge/mtltrace.m bridge/keys.m \
-  loader/pe.c loader/teb.c loader/shims.c loader/sync.c loader/files.c loader/threads.c loader/misc.c loader/net.c loader/seh.c loader/seh_asm.S loader/plugins.c \
-  -fobjc-arc -framework Foundation -framework Metal -framework AppKit -lz -o bridge/GameAssembly.dylib
+  loader/pe.c loader/teb.c loader/shims.c loader/sync.c loader/files.c loader/threads.c loader/misc.c loader/net.c loader/seh.c loader/seh_asm.S loader/plugins.c loader/wasapi.c \
+  -fobjc-arc -framework Foundation -framework Metal -framework AppKit -framework AudioToolbox -framework CoreAudio -lz -o bridge/GameAssembly.dylib
 echo "built bridge/GameAssembly.dylib ($(nm -gU bridge/GameAssembly.dylib | grep -c ' _il2cpp_') il2cpp exports)"

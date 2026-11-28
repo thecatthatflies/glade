@@ -269,6 +269,7 @@ static WINAPI void *s_LoadLibraryExW(const WCHAR *name, void *file, DWORD flags)
     const char *base = strrchr(n, '\\'); base = base ? base + 1 : n;
     const char *slash = strrchr(base, '/'); base = slash ? slash + 1 : base;
     void *real = plugins_load(base);
+    if (getenv("WISPS_TRACE_PLUGINS")) fprintf(stderr, "[plugins] LoadLibrary(%s) -> %s\n", base, real == (void *)-1 ? "not installed" : real ? "loaded" : "stand-in");
     if (real == (void *)-1) { set_last_error(126); return NULL; }   // "not installed"
     if (real) return real;
     void *h = plugin_handle(base);
