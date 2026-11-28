@@ -60,12 +60,22 @@ static void *new_obj(int type, int manual, int state, int count, int max) {
     o->type = type; o->manual_reset = manual; o->signaled = state; o->count = count; o->max = max;
     return handle_new(o);
 }
+static void trace_new(const char *what, void *h, void *caller) {
+    static int trace = -1;
+    if (trace < 0) trace = getenv("WISPS_TRACE_WAITS") != NULL;
+    if (trace) fprintf(stderr, "[wait] %s %p created from %p\n", what, h, caller);
+}
 WINAPI void *s_CreateEventW(void *sa, BOOL manual, BOOL initial, const WCHAR *name) {
-    (void)sa; (void)name; return new_obj(K_EVENT, manual, initial, 0, 0);
+    (void)sa; (void)name;
+    void *h = new_obj(K_EVENT, manual, initial, 0, 0);
+    trace_new("event", h, __builtin_return_address(0));
+    return h;
 }
 WINAPI void *s_CreateEventExW(void *sa, const WCHAR *name, DWORD flags, DWORD access) {
     (void)sa; (void)name; (void)access;
-    return new_obj(K_EVENT, !!(flags & 1), !!(flags & 2), 0, 0);   // MANUAL_RESET 1, INITIAL_SET 2
+    void *h = new_obj(K_EVENT, !!(flags & 1), !!(flags & 2), 0, 0);   // MANUAL_RESET 1, INITIAL_SET 2
+    trace_new("event", h, __builtin_return_address(0));
+    return h;
 }
 WINAPI void *s_CreateMutexW(void *sa, BOOL owned, const WCHAR *name) {
     (void)sa; (void)name;
@@ -116,6 +126,9 @@ WINAPI BOOL s_DuplicateHandle(void *sp, void *src, void *tp, void **dst, DWORD a
 
 // ---- signaling ----------------------------------------------------------------------
 WINAPI BOOL s_SetEvent(void *h) {
+    static int trace = -1;
+    if (trace < 0) trace = getenv("WISPS_TRACE_WAITS") && !strcmp(getenv("WISPS_TRACE_WAITS"), "all");
+    if (trace) { uint64_t tid; pthread_threadid_np(NULL, &tid); fprintf(stderr, "[wait] thread %llx sets event %p from %p\n", (unsigned long long)tid, h, __builtin_return_address(0)); }
     pthread_mutex_lock(&big);
     kobj *o = handle_get(h);
     if (o) { o->signaled = 1; pthread_cond_broadcast(&changed); }
@@ -173,11 +186,47 @@ static void deadline(struct timespec *ts, DWORD ms) {
     if (ts->tv_nsec >= 1000000000L) { ts->tv_sec++; ts->tv_nsec -= 1000000000L; }
 }
 
+// ---- APCs ---------------------------------------------------------------------------
+// QueueUserAPC queues a call for a thread; it runs when that thread next waits alertably
+// (WaitFor...Ex, SleepEx), and the wait then returns WAIT_IO_COMPLETION. IL2CPP uses this to
+// wake its threads, e.g. to stop them at shutdown.
+#define WAIT_IO_COMPLETION 0x000000C0u
+typedef struct apc { pthread_t target; void (WINAPI *fn)(uintptr_t); uintptr_t data; struct apc *next; } apc;
+static apc *apcs;                    // guarded by `big`
+
+void sync_queue_apc(pthread_t target, void *fn, uintptr_t data) {
+    apc *a = calloc(1, sizeof *a);
+    a->target = target; a->fn = (void (WINAPI *)(uintptr_t))fn; a->data = data;
+    pthread_mutex_lock(&big);
+    apc **tail = &apcs;
+    while (*tail) tail = &(*tail)->next;
+    *tail = a;
+    pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&big);
+}
+
+// Must hold `big`. Runs this thread's queued APCs, in order, without the lock. Returns how many.
+static int run_apcs(void) {
+    int n = 0;
+    for (;;) {
+        apc **p = &apcs;
+        while (*p && !pthread_equal((*p)->target, pthread_self())) p = &(*p)->next;
+        if (!*p) return n;
+        apc *a = *p;
+        *p = a->next;
+        pthread_mutex_unlock(&big);
+        a->fn(a->data);
+        free(a);
+        pthread_mutex_lock(&big);
+        n++;
+    }
+}
+
 WINAPI DWORD s_WaitForMultipleObjectsEx(DWORD n, void *const *hs, BOOL all, DWORD ms, BOOL alertable) {
-    (void)alertable;
     struct timespec ts; if (ms != INFINITE) deadline(&ts, ms);
     pthread_mutex_lock(&big);
     for (;;) {
+        if (alertable && run_apcs()) { pthread_mutex_unlock(&big); return WAIT_IO_COMPLETION; }
         kobj *objs[64]; int ready = 0, first = -1;
         for (DWORD i = 0; i < n && i < 64; i++) {
             objs[i] = handle_get(hs[i]);
@@ -191,6 +240,17 @@ WINAPI DWORD s_WaitForMultipleObjectsEx(DWORD n, void *const *hs, BOOL all, DWOR
             return WAIT_OBJECT_0 + (all ? 0 : (DWORD)first);
         }
         if (ms == 0) { pthread_mutex_unlock(&big); return WAIT_TIMEOUT; }
+        static int trace = -1;
+        if (trace < 0) trace = getenv("WISPS_TRACE_WAITS") != NULL;
+        if (trace && ms == INFINITE) {                // debugging: what a thread blocks on, and from where
+            static const char *kinds[] = {"?", "event", "mutex", "semaphore", "thread", "file", "mapping"};
+            uint64_t tid; pthread_threadid_np(NULL, &tid);
+            fprintf(stderr, "[wait] thread %llx blocks on", (unsigned long long)tid);
+            for (DWORD i = 0; i < n && i < 64; i++)
+                fprintf(stderr, " %s %p (signaled %d, count %d)", kinds[objs[i]->type < 7 ? objs[i]->type : 0], hs[i],
+                        objs[i]->signaled, objs[i]->count);
+            fprintf(stderr, "%s, called from %p\n", alertable ? " alertable" : "", __builtin_return_address(0));
+        }
         int r = ms == INFINITE ? pthread_cond_wait(&changed, &big) : pthread_cond_timedwait(&changed, &big, &ts);
         if (r == ETIMEDOUT) { pthread_mutex_unlock(&big); return WAIT_TIMEOUT; }
     }
@@ -235,5 +295,17 @@ WINAPI BOOL s_SleepConditionVariableCS(void **c, void *cs, DWORD ms) {
 
 // ---- sleeping -----------------------------------------------------------------------
 WINAPI void s_Sleep(DWORD ms) { if (ms == 0) sched_yield(); else usleep(ms * 1000); }
-WINAPI DWORD s_SleepEx(DWORD ms, BOOL alertable) { (void)alertable; s_Sleep(ms); return 0; }
+WINAPI DWORD s_SleepEx(DWORD ms, BOOL alertable) {
+    if (!alertable) { s_Sleep(ms); return 0; }
+    struct timespec ts; if (ms != INFINITE) deadline(&ts, ms);
+    pthread_mutex_lock(&big);
+    for (;;) {
+        if (run_apcs()) { pthread_mutex_unlock(&big); return WAIT_IO_COMPLETION; }
+        if (ms == 0) break;
+        int r = ms == INFINITE ? pthread_cond_wait(&changed, &big) : pthread_cond_timedwait(&changed, &big, &ts);
+        if (r == ETIMEDOUT) break;
+    }
+    pthread_mutex_unlock(&big);
+    return 0;
+}
 WINAPI BOOL s_SwitchToThread(void) { sched_yield(); return TRUE; }

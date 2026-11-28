@@ -29,6 +29,8 @@ kobj *handle_get(void *h);
 void sync_lock(void);
 void sync_unlock(void);
 void sync_signal_all(void);
+// Queue an APC (Windows calling convention, one argument) for a thread (see sync.c).
+void sync_queue_apc(pthread_t target, void *fn, uintptr_t data);
 
 WINAPI void *s_CreateEventW(void *, BOOL, BOOL, const WCHAR *);
 WINAPI void *s_CreateEventExW(void *, const WCHAR *, DWORD, DWORD);

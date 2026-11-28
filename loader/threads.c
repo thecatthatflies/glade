@@ -114,7 +114,17 @@ WINAPI BOOL s_GetExitCodeThread(void *h, DWORD *code) {
 }
 WINAPI int s_GetThreadPriority(void *h) { kobj *o = handle_get(h); return o && o->type == K_THREAD ? ((thread_data *)o->data)->priority : 0; }
 WINAPI BOOL s_SetThreadPriority(void *h, int p) { kobj *o = handle_get(h); if (o && o->type == K_THREAD) ((thread_data *)o->data)->priority = p; return TRUE; }
-WINAPI DWORD s_QueueUserAPC(void *fn, void *h, uintptr_t data) { (void)fn; (void)h; (void)data; return 1; }
+WINAPI DWORD s_QueueUserAPC(void *fn, void *h, uintptr_t data) {
+    pthread_t target;
+    if ((intptr_t)h == -2) target = pthread_self();               // GetCurrentThread()
+    else {
+        kobj *o = handle_get(h);
+        if (!o || o->type != K_THREAD) return 0;
+        target = ((thread_data *)o->data)->pt;
+    }
+    sync_queue_apc(target, fn, data);
+    return 1;
+}
 
 // GetThreadContext: the GC uses it to read a suspended thread's registers (stack pointer
 // and the rest) so it can scan them for object references. Fill the Windows x64 CONTEXT
