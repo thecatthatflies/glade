@@ -225,14 +225,58 @@ static void my_vbufs(id s, SEL c, const id __unsafe_unretained *b, const NSUInte
     real_vbufs(s, c, b, o, r);
 }
 
+static __thread __unsafe_unretained id<MTLTexture> ftex[16];
+typedef void (*set_tex_fn)(id, SEL, id, NSUInteger);
+typedef void (*set_texs_fn)(id, SEL, const id __unsafe_unretained *, NSRange);
+static set_tex_fn real_ftex;
+static set_texs_fn real_ftexs;
+static id<MTLTexture> neutral_rg16f;     // WISPS_MTL_NEUTRAL_1X1: debugging, 1x1 RG16Float textures read (0.5, 0.5)
+static void my_ftex(id s, SEL c, id t, NSUInteger i) { if (i < 16) ftex[i] = t; real_ftex(s, c, t, i); }
+static void my_ftexs(id s, SEL c, const id __unsafe_unretained *t, NSRange r) {
+    for (NSUInteger k = 0; k < r.length; k++) if (r.location + k < 16) ftex[r.location + k] = t[k];
+    real_ftexs(s, c, t, r);
+}
+static __thread void *fsmp[16];
+typedef void (*set_smp_fn)(id, SEL, id, NSUInteger);
+typedef void (*set_smps_fn)(id, SEL, const id __unsafe_unretained *, NSRange);
+static set_smp_fn real_fsmp;
+static set_smps_fn real_fsmps;
+static void my_fsmp(id s, SEL c, id t, NSUInteger i) { if (i < 16) fsmp[i] = (__bridge void *)t; real_fsmp(s, c, t, i); }
+static void my_fsmps(id s, SEL c, const id __unsafe_unretained *t, NSRange r) {
+    for (NSUInteger k = 0; k < r.length; k++) if (r.location + k < 16) fsmp[r.location + k] = (__bridge void *)t[k];
+    real_fsmps(s, c, t, r);
+}
+static void dump_textures(void) {
+    fprintf(stderr, "[mtl]     fragment samplers:");
+    for (int i = 0; i < 16; i++) if (fsmp[i]) fprintf(stderr, " %d", i);
+    fprintf(stderr, "\n");
+    for (int i = 0; i < 16; i++) {
+        id<MTLTexture> t = ftex[i];
+        if (!t) continue;
+        fprintf(stderr, "[mtl]     fragment texture %d: %lux%lu fmt %lu type %lu %s\n", i, (unsigned long)t.width, (unsigned long)t.height,
+                (unsigned long)t.pixelFormat, (unsigned long)t.textureType, t.label ? t.label.UTF8String : "");
+    }
+}
+
 static void dump_slots(const char *stage, slot *sl) {
     for (int i = 0; i < 8; i++) {
         if (!sl[i].p) continue;
-        size_t n = sl[i].len / 4 < 24 ? sl[i].len / 4 : 24;
+        size_t lim = getenv("WISPS_MTL_FLOATS") ? (size_t)atoi(getenv("WISPS_MTL_FLOATS")) : 24;
+        size_t n = sl[i].len / 4 < lim ? sl[i].len / 4 : lim;
         fprintf(stderr, "[mtl]     %s buffer %d (%zu bytes):", stage, i, sl[i].len);
         for (size_t k = 0; k < n; k++) fprintf(stderr, " %g", ((const float *)sl[i].p)[k]);
         fprintf(stderr, "\n");
     }
+}
+
+static const char *describe(void *state);
+// Before a draw: the final post pass (full-size RG11B10 target, no blending) gets the neutral
+// texture in slot 0 if a 1x1 RG16Float is bound there.
+static void fixup(id enc) {
+    id<MTLTexture> t = ftex[0];
+    if (!neutral_rg16f || !t || t.width != 1 || t.height != 1 || t.pixelFormat != MTLPixelFormatRG16Float) return;
+    if (!strcmp(describe(cur_pipe), "c0 fmt 92 mask 15 depth 0 attrs 0") && (int)cur_vp.width >= 1280)
+        real_ftex(enc, @selector(setFragmentTexture:atIndex:), neutral_rg16f, 0);
 }
 
 static void log_draw(const char *kind, unsigned long count, unsigned long inst) {
@@ -243,9 +287,12 @@ static void log_draw(const char *kind, unsigned long count, unsigned long inst) 
     fprintf(stderr, "[mtl] %s %lu x%lu vp %.0f,%.0f %.0fx%.0f z %.2f..%.2f sc %s cull %lu %s | %s\n", kind, count, inst, cur_vp.originX,
             cur_vp.originY, cur_vp.width, cur_vp.height, cur_vp.znear, cur_vp.zfar, sc, (unsigned long)cur_cull, describe_dss(cur_dss),
             describe(cur_pipe));
-    if (getenv("WISPS_MTL_BUFFERS") && strstr(describe(cur_pipe), getenv("WISPS_MTL_BUFFERS")) && count == 6) {
+    if (getenv("WISPS_MTL_BUFFERS") && strstr(describe(cur_pipe), getenv("WISPS_MTL_BUFFERS")) &&
+        (int)count == (getenv("WISPS_MTL_COUNT") ? atoi(getenv("WISPS_MTL_COUNT")) : 6) &&
+        (!getenv("WISPS_MTL_WIDTH") || (int)cur_vp.width == atoi(getenv("WISPS_MTL_WIDTH")))) {
         dump_slots("vertex", vslots);
         dump_slots("fragment", fslots);
+        dump_textures();
         save_sources(cur_pipe);
     }
 }
@@ -258,22 +305,36 @@ typedef void (*idx6_fn)(id, SEL, MTLPrimitiveType, NSUInteger, MTLIndexType, id,
 typedef void (*idx8_fn)(id, SEL, MTLPrimitiveType, NSUInteger, MTLIndexType, id, NSUInteger, NSUInteger, NSInteger, NSUInteger);
 static draw3_fn real_draw3; static draw4_fn real_draw4; static draw5_fn real_draw5;
 static idx5_fn real_idx5; static idx6_fn real_idx6; static idx8_fn real_idx8;
-static void my_draw3(id s, SEL c, MTLPrimitiveType t, NSUInteger a, NSUInteger n) { log_draw("draw", n, 1); real_draw3(s, c, t, a, n); }
-static void my_draw4(id s, SEL c, MTLPrimitiveType t, NSUInteger a, NSUInteger n, NSUInteger i) {
-    log_draw("draw", n, i); real_draw4(s, c, t, a, n, i);
+static void my_draw3(id s, SEL c, MTLPrimitiveType t, NSUInteger a, NSUInteger n) { fixup(s); log_draw("draw", n, 1); real_draw3(s, c, t, a, n); }
+static void my_draw4(id s, SEL c, MTLPrimitiveType t, NSUInteger a, NSUInteger n, NSUInteger i) { fixup(s); log_draw("draw", n, i); real_draw4(s, c, t, a, n, i);
 }
-static void my_draw5(id s, SEL c, MTLPrimitiveType t, NSUInteger a, NSUInteger n, NSUInteger i, NSUInteger b) {
-    log_draw("draw", n, i); real_draw5(s, c, t, a, n, i, b);
+static void my_draw5(id s, SEL c, MTLPrimitiveType t, NSUInteger a, NSUInteger n, NSUInteger i, NSUInteger b) { fixup(s); log_draw("draw", n, i); real_draw5(s, c, t, a, n, i, b);
 }
-static void my_idx5(id s, SEL c, MTLPrimitiveType t, NSUInteger n, MTLIndexType it, id ib, NSUInteger o) {
-    log_draw("indexed", n, 1); real_idx5(s, c, t, n, it, ib, o);
+static void my_idx5(id s, SEL c, MTLPrimitiveType t, NSUInteger n, MTLIndexType it, id ib, NSUInteger o) { fixup(s); log_draw("indexed", n, 1); real_idx5(s, c, t, n, it, ib, o);
 }
-static void my_idx6(id s, SEL c, MTLPrimitiveType t, NSUInteger n, MTLIndexType it, id ib, NSUInteger o, NSUInteger i) {
-    log_draw("indexed", n, i); real_idx6(s, c, t, n, it, ib, o, i);
+static void my_idx6(id s, SEL c, MTLPrimitiveType t, NSUInteger n, MTLIndexType it, id ib, NSUInteger o, NSUInteger i) { fixup(s); log_draw("indexed", n, i); real_idx6(s, c, t, n, it, ib, o, i);
 }
 static void my_idx8(id s, SEL c, MTLPrimitiveType t, NSUInteger n, MTLIndexType it, id ib, NSUInteger o, NSUInteger i, NSInteger bv,
-                    NSUInteger bi) {
-    log_draw("indexed", n, i); real_idx8(s, c, t, n, it, ib, o, i, bv, bi);
+                    NSUInteger bi) { fixup(s); log_draw("indexed", n, i); real_idx8(s, c, t, n, it, ib, o, i, bv, bi);
+}
+
+// render passes: attachments with load/store actions
+typedef id (*new_enc_fn)(id, SEL, MTLRenderPassDescriptor *);
+static new_enc_fn real_new_enc;
+static id my_new_enc(id self, SEL sel, MTLRenderPassDescriptor *rp) {
+    if (tracing) {
+        fprintf(stderr, "[mtl] pass:");
+        for (int i = 0; i < 4; i++) {
+            MTLRenderPassColorAttachmentDescriptor *c = rp.colorAttachments[i];
+            if (!c.texture) continue;
+            fprintf(stderr, " c%d '%s' %lux%lu load %lu store %lu", i, c.texture.label ? c.texture.label.UTF8String : "", (unsigned long)c.texture.width,
+                    (unsigned long)c.texture.height, (unsigned long)c.loadAction, (unsigned long)c.storeAction);
+        }
+        if (rp.depthAttachment.texture)
+            fprintf(stderr, " depth load %lu store %lu", (unsigned long)rp.depthAttachment.loadAction, (unsigned long)rp.depthAttachment.storeAction);
+        fprintf(stderr, "\n");
+    }
+    return real_new_enc(self, sel, rp);
 }
 
 static void swap(Class k, SEL sel, IMP mine, void **real) {
@@ -305,6 +366,7 @@ __attribute__((constructor)) static void install(void) {
         id<MTLCommandBuffer> cb = [q commandBuffer];
         id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
         Class ek = object_getClass(enc);
+        swap(object_getClass(cb), @selector(renderCommandEncoderWithDescriptor:), (IMP)my_new_enc, (void **)&real_new_enc);
         [enc endEncoding];
         swap(ek, @selector(setRenderPipelineState:), (IMP)my_set_pipe, (void **)&real_set_pipe);
         swap(ek, @selector(setViewport:), (IMP)my_set_vp, (void **)&real_set_vp);
@@ -316,6 +378,10 @@ __attribute__((constructor)) static void install(void) {
         swap(ek, @selector(setVertexBytes:length:atIndex:), (IMP)my_vbytes, (void **)&real_vbytes);
         swap(ek, @selector(setFragmentBufferOffset:atIndex:), (IMP)my_foff, (void **)&real_foff);
         swap(ek, @selector(setFragmentBuffers:offsets:withRange:), (IMP)my_fbufs, (void **)&real_fbufs);
+        swap(ek, @selector(setFragmentTexture:atIndex:), (IMP)my_ftex, (void **)&real_ftex);
+        swap(ek, @selector(setFragmentSamplerState:atIndex:), (IMP)my_fsmp, (void **)&real_fsmp);
+        swap(ek, @selector(setFragmentSamplerStates:withRange:), (IMP)my_fsmps, (void **)&real_fsmps);
+        swap(ek, @selector(setFragmentTextures:withRange:), (IMP)my_ftexs, (void **)&real_ftexs);
         swap(ek, @selector(setVertexBuffers:offsets:withRange:), (IMP)my_vbufs, (void **)&real_vbufs);
         swap(ek, @selector(setVertexBufferOffset:atIndex:), (IMP)my_voff, (void **)&real_voff);
         swap(ek, @selector(setCullMode:), (IMP)my_set_cull, (void **)&real_set_cull);
@@ -332,6 +398,13 @@ __attribute__((constructor)) static void install(void) {
             dd.depthCompareFunction = MTLCompareFunctionAlways;
             dd.depthWriteEnabled = NO;
             always_dss = [dev newDepthStencilStateWithDescriptor:dd];
+        }
+        if (getenv("WISPS_MTL_NEUTRAL_1X1")) {
+            MTLTextureDescriptor *nd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Float width:1 height:1
+                                                                                      mipmapped:NO];
+            neutral_rg16f = [dev newTextureWithDescriptor:nd];
+            uint16_t half_05[2] = {0x3800, 0x3800};
+            [neutral_rg16f replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:half_05 bytesPerRow:4];
         }
         fprintf(stderr, "[mtl] tracing draws on %s / %s\n", class_getName(dk), class_getName(ek));
     }
