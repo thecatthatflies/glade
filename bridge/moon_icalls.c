@@ -764,6 +764,7 @@ void moon_register_icalls(void (WINAPI *add)(const char *, void *)) {
 // ScreenCapture.CaptureScreenshot ("%d" in the path becomes the frame number). The window itself
 // can be hidden by Stage Manager or another Space; a screenshot from outside can't see it.
 void wisps_watch_tick(int frame);         // watch.c
+void wisps_rtdump_tick(int frame);        // rtdump.c
 static int g_frame;                        // frames seen by frame_timings_capture
 static WINAPI void frame_timings_capture(void) {
     static int parsed, frames[64], nframes;
@@ -784,7 +785,24 @@ static WINAPI void frame_timings_capture(void) {
         fprintf(stderr, "[moon] frame %d: IsFormatSupported(R32_UInt, Render) = %d\n", frame, fs(37, 3));
     }
     g_frame = ++frame;
+    const char *setg = getenv("WISPS_SET_GLOBAL");     // "name=x,y,z,w;...": debugging, force shader globals
+    if (setg) {
+        MAC(set_vec, void (*)(int, float *), "Shader::SetGlobalVectorImpl_Injected");
+        MAC(prop_id, int (*)(void *), "Shader::PropertyToID");
+        DLL(string_new, void *(WINAPI *)(const char *), "il2cpp_string_new");
+        char list[1024]; snprintf(list, sizeof list, "%s", setg);
+        char *save = NULL;
+        for (char *e = strtok_r(list, ";", &save); e; e = strtok_r(NULL, ";", &save)) {
+            char *eq = strchr(e, '=');
+            if (!eq) continue;
+            *eq = 0;
+            float v[4] = {0};
+            sscanf(eq + 1, "%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3]);
+            set_vec(prop_id(string_new(e)), v);
+        }
+    }
     wisps_watch_tick(frame);
+    wisps_rtdump_tick(frame);
     if (frame % 120 == 0 && getenv("WISPS_FPS")) {          // frame rate, every 120 frames
         static struct timespec last;
         struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
@@ -964,8 +982,50 @@ static WINAPI void tr_cb_set_rt(void *cb, int32_t *rt, int a1, int a2, int a3, i
     if (tracing()) { char b[64]; fprintf(stderr, "[trace %d] cb.SetRenderTarget %s\n", g_frame, rtid_desc(rt, b, sizeof b)); }
     real_cb_set_rt(cb, rt, a1, a2, a3, a4);
 }
+static void (*real_cb_set_gvec)(void *, int, float *);
+static WINAPI void tr_cb_set_gvec(void *cb, int id, float *v) {   // CommandBuffer.SetGlobalVector: Moon's slice params
+    static int layered = -1;
+    if (layered == -1) {
+        MAC(prop_id, int (*)(void *), "Shader::PropertyToID");
+        DLL(string_new, void *(WINAPI *)(const char *), "il2cpp_string_new");
+        layered = prop_id(string_new("_LayeredRender"));
+    }
+    if (tracing() && id == layered)
+        fprintf(stderr, "[trace %d] cb.SetGlobalVector _LayeredRender (%g %g %g %g)\n", g_frame, v[0], v[1], v[2], v[3]);
+    real_cb_set_gvec(cb, id, v);
+}
 static void (*real_draw_renderers)(void *, void *, void *, void *);
+// WISPS_OVERRIDE_SHADER=<shader name>: debugging, draw every DrawRenderers call with a material of
+// that shader (pass 0), to tell a shader that outputs nothing from a draw that never happens.
+static int override_material_id(void) {
+    static int id = -1;
+    if (id != -1) return id;
+    id = 0;
+    DLL(string_new, void *(WINAPI *)(const char *), "il2cpp_string_new");
+    DLL(domain_get, void *(WINAPI *)(void), "il2cpp_domain_get");
+    DLL(asm_open, void *(WINAPI *)(void *, const char *), "il2cpp_domain_assembly_open");
+    DLL(asm_image, void *(WINAPI *)(void *), "il2cpp_assembly_get_image");
+    DLL(class_from_name, void *(WINAPI *)(void *, const char *, const char *), "il2cpp_class_from_name");
+    DLL(object_new, void *(WINAPI *)(void *), "il2cpp_object_new");
+    MAC(find_shader, void *(*)(void *), "Shader::Find");
+    MAC(create, void (*)(void *, void *), "Material::CreateWithShader");
+    MAC(id_offset, int (*)(void), "Object::GetOffsetOfInstanceIDInCPlusPlusObject");
+    void *shader = find_shader(string_new(getenv("WISPS_OVERRIDE_SHADER")));
+    void *klass = class_from_name(asm_image(asm_open(domain_get(), "UnityEngine.CoreModule")), "UnityEngine", "Material");
+    if (!shader || !klass) { fprintf(stderr, "[moon] WISPS_OVERRIDE_SHADER: no shader %s\n", getenv("WISPS_OVERRIDE_SHADER")); return 0; }
+    void *mat = object_new(klass);
+    create(mat, shader);
+    uint8_t *native = *(uint8_t **)((uint8_t *)mat + 0x10);   // Object.m_CachedPtr
+    id = native ? *(int32_t *)(native + id_offset()) : 0;
+    fprintf(stderr, "[moon] WISPS_OVERRIDE_SHADER: material %d\n", id);
+    return id;
+}
 static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *fsettings) {
+    if (getenv("WISPS_OVERRIDE_SHADER")) {
+        *(int32_t *)((uint8_t *)draw + 0x128) = override_material_id();   // m_OverrideMaterialInstanceId
+        *(int32_t *)((uint8_t *)draw + 0x12C) = 0;                        // m_OverrideMaterialPassIdx
+    }
+    if (getenv("WISPS_NO_SRP_BATCHER")) *(int32_t *)((uint8_t *)draw + 0x130) = 0;   // DrawRendererSettings.useSRPBatcher
     if (getenv("WISPS_DRAW_ALL")) {           // debugging: no layer / rendering-layer filtering
         ((int32_t *)fsettings)[2] = -1;
         ((int32_t *)fsettings)[3] = -1;
@@ -1028,6 +1088,45 @@ static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *
                     char mn[96], sn[128];
                     fprintf(stderr, "[trace %d]   material '%s' shader '%s' queue %d passes %d\n", g_frame, obj_name(mat, mn, sizeof mn),
                             obj_name(m_shader(mat), sn, sizeof sn), m_queue(mat), m_passes(mat));
+                    MAC(m_float, float (*)(void *, int), "Material::GetFloatImpl");
+                    MAC(m_has, u8 (*)(void *, int), "Material::HasProperty");
+                    MAC(prop_id, int (*)(void *), "Shader::PropertyToID");
+                    DLL(string_new, void *(WINAPI *)(const char *), "il2cpp_string_new");
+                    static const char *const props[] = {"_UberShaderColorMask", "_UberShaderAlphaMask", "_UberShaderCulling",
+                                                        "_UberShaderBlendModeDst"};
+                    fprintf(stderr, "[trace %d]  ", g_frame);
+                    for (int k = 0; k < 4; k++) {
+                        int pid = prop_id(string_new(props[k]));
+                        if (m_has(mat, pid)) fprintf(stderr, " %s %g", props[k] + 11, m_float(mat, pid));
+                    }
+                    fprintf(stderr, "\n");
+                    MAC(m_color, void (*)(void *, int, float *), "Material::GetColorImpl_Injected");
+                    MAC(m_tex, void *(*)(void *, int), "Material::GetTextureImpl");
+                    static const char *const vecs[] = {"_MainTex_US_ATLAS", "_MainTex_US_ATLAS_ST", "_Color", "_Screen", "_ScreenMask",
+                                                       "_DepthFlipScreen", "_UberShaderParams2"};
+                    for (int k = 0; k < 7; k++) {
+                        int pid = prop_id(string_new(vecs[k]));
+                        float c[4] = {0};
+                        if (!m_has(mat, pid)) { fprintf(stderr, "[trace %d]   %s missing\n", g_frame, vecs[k]); continue; }
+                        m_color(mat, pid, c);
+                        fprintf(stderr, "[trace %d]   %s (%g %g %g %g)\n", g_frame, vecs[k], c[0], c[1], c[2], c[3]);
+                    }
+                    char tn[96];
+                    void *tex = m_tex(mat, prop_id(string_new("_MainTex")));
+                    int (*t_fmt)(void *) = (int (*)(void *))bridge_mac_icall("UnityEngine.Texture2D::get_format");
+                    int (*t_w)(void *) = (int (*)(void *))bridge_mac_icall("UnityEngine.Texture::GetDataWidth");
+                    fprintf(stderr, "[trace %d]   _MainTex '%s' format %d width %d\n", g_frame, tex ? obj_name(tex, tn, sizeof tn) : "null",
+                            tex && t_fmt ? t_fmt(tex) : -1, tex && t_w ? t_w(tex) : -1);
+                    static int globals_once;
+                    void *(*gvec)(int, float *) = (void *(*)(int, float *))bridge_mac_icall("UnityEngine.Shader::GetGlobalVectorImpl_Injected");
+                    if (gvec && !globals_once++) {
+                        static const char *const g[] = {"_GlobalAlphaCutoff", "_UberShaderGlobalParams", "_UberShaderGlobalParams2"};
+                        for (int k = 0; k < 3; k++) {
+                            float c[4] = {0};
+                            gvec(prop_id(string_new(g[k])), c);
+                            fprintf(stderr, "[trace %d]   global %s (%g %g %g %g)\n", g_frame, g[k], c[0], c[1], c[2], c[3]);
+                        }
+                    } else if (!gvec) fprintf(stderr, "[trace %d]   no global vector getter\n", g_frame);
                 } else fprintf(stderr, "[trace %d]   no material\n", g_frame);
                 if (!go_active(go)) {                  // which ancestor is switched off
                     MAC(get_tr, void *(*)(void *), "Component::get_transform");
@@ -1096,9 +1195,10 @@ static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *
         const uint8_t *cr = *(uint8_t **)filter;   // native CullResults: sceneCullingOutput.visible[6] at +0x40
         int vis[6] = {0};
         for (int i = 0; cr && i < 6; i++) vis[i] = *(const int32_t *)(cr + 0x40 + 0x10 * i + 8);
-        fprintf(stderr, "[trace %d] ctx.DrawRenderers cull %p visible %d/%d/%d/%d/%d/%d queue %d..%d layers %#x renderingLayers %#x passes %d %d %d flags %#x\n",
+        fprintf(stderr, "[trace %d] ctx.DrawRenderers cull %p visible %d/%d/%d/%d/%d/%d queue %d..%d layers %#x renderingLayers %#x passes %d %d %d flags %#x srpBatcher %d\n",
                 g_frame, (void *)cr, vis[0], vis[1], vis[2], vis[3], vis[4], vis[5], f[0], f[1], f[2], f[3],
-                passes[0], passes[1], passes[2], *(const int32_t *)((const uint8_t *)draw + 0x124));
+                passes[0], passes[1], passes[2], *(const int32_t *)((const uint8_t *)draw + 0x124),
+                *(const int32_t *)((const uint8_t *)draw + 0x130));
     }
     real_draw_renderers(ctx, filter, draw, fsettings);
 }
@@ -1115,7 +1215,7 @@ static WINAPI void ov_rt_create(void *rt) {
     real_rt_create(rt);
 }
 #define TRACE_WRAP(n, real, fn) \
-    if ((getenv("WISPS_TRACE_FRAME") || getenv("WISPS_SKIP_PASS") || getenv("WISPS_SHOW_RT") || getenv("WISPS_DRAW_ALL")) && !strcmp(name, n)) { real = mac_fn; return (void *)fn; }
+    if ((getenv("WISPS_TRACE_FRAME") || getenv("WISPS_SKIP_PASS") || getenv("WISPS_SHOW_RT") || getenv("WISPS_DRAW_ALL") || getenv("WISPS_NO_SRP_BATCHER") || getenv("WISPS_OVERRIDE_SHADER")) && !strcmp(name, n)) { real = mac_fn; return (void *)fn; }
 static float (*real_get_dt)(void);
 static WINAPI float tr_get_dt(void) {         // debugging: WISPS_TRACE_DT logs Time.deltaTime as the game sees it
     static int n;
@@ -1156,6 +1256,7 @@ void *moon_wrap_icall(const char *name, void *mac_fn) {
     if (getenv("WISPS_TRACE_SETMESH") && !strcmp(name, "UnityEngine.MeshFilter::set_sharedMesh")) { real_mf_set_mesh = mac_fn; return (void *)tr_mf_set_mesh; }
     if (getenv("WISPS_TRACE_SETMESH") && !strcmp(name, "UnityEngine.MeshFilter::set_mesh")) { real_mf_set_mesh2 = mac_fn; return (void *)tr_mf_set_mesh2; }
     if (getenv("WISPS_TRACE_DT") && !strcmp(name, "UnityEngine.Time::get_deltaTime")) { real_get_dt = mac_fn; return (void *)tr_get_dt; }
+    TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::SetGlobalVector_Injected", real_cb_set_gvec, tr_cb_set_gvec)
     TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::Blit_Texture_Injected", real_cb_blit_tex, tr_cb_blit_tex)
     TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::Blit_Identifier_Injected", real_cb_blit_id, tr_cb_blit_id)
     TRACE_WRAP("UnityEngine.Graphics::Internal_BlitMaterial", real_blit_mat, tr_blit_mat)
