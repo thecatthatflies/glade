@@ -827,7 +827,7 @@ static WINAPI void frame_timings_capture(void) {
     wisps_rtdump_tick(frame);
     static int mtl_frame = -1;
     if (mtl_frame == -1) mtl_frame = getenv("WISPS_MTL_TRACE") ? atoi(getenv("WISPS_MTL_TRACE")) : 0;
-    if (mtl_frame > 0) wisps_mtl_trace_frame(frame == mtl_frame);
+    if (mtl_frame > 0) wisps_mtl_trace_frame(frame >= mtl_frame && frame <= mtl_frame + 1);   // two frames: one full frame sits between hooks
     if (frame % 120 == 0 && getenv("WISPS_FPS")) {          // frame rate, every 120 frames
         static struct timespec last;
         struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
@@ -992,7 +992,20 @@ static WINAPI void tr_cb_draw_proc(void *cb, void *m4, void *mat, int pass, int 
             MAC(prop_id, int (*)(void *), "Shader::PropertyToID");
             MAC(set_tex, void (*)(void *, int, void *), "Material::SetTextureImpl");
             DLL(string_new, void *(WINAPI *)(const char *), "il2cpp_string_new");
-            void *rt = find(atoi(show));
+            void *rt = NULL;
+            if (show[0] == '-' || (show[0] >= '0' && show[0] <= '9')) rt = find(atoi(show));
+            else {                                      // a render texture name (substring)
+                MAC(find_incl, void *(*)(void *), "Resources::FindObjectsOfTypeAll");
+                static void *rt_type;
+                if (!rt_type) rt_type = type_object("UnityEngine.CoreModule", "UnityEngine", "RenderTexture");
+                uint8_t *arr = rt_type ? find_incl(rt_type) : NULL;
+                size_t len = arr ? *(size_t *)(arr + 24) : 0;
+                for (size_t i = 0; i < len && !rt; i++) {
+                    char nm[128];
+                    void *o = *(void **)(arr + 32 + 8 * i);
+                    if (strstr(obj_name(o, nm, sizeof nm), show)) rt = o;
+                }
+            }
             if (rt) set_tex(mat, prop_id(string_new("_MainTex")), rt);
             static int said;
             if (!said++) { char rn[96]; fprintf(stderr, "[moon] WISPS_SHOW_RT: %s '%s' into %s\n", rt ? "showing" : "no object", rt ? obj_name(rt, rn, sizeof rn) : show, c); }
@@ -1255,6 +1268,16 @@ static WINAPI void tr_exec_cb(void *ctx, void *cb, bool flag) {
     real_exec_cb(ctx, cb, flag);
 }
 
+// Moon's CommandBuffer.ClearRenderTarget_Injected takes (ClearFlags flags, ref Color, float depth);
+// the stock 2018.4 one takes (bool clearDepth, bool clearColor, ref Color, float depth). Passed
+// through unchanged, the colour pointer landed in clearColor, so every depth-only clear (the
+// overlay pass after post-processing) also wiped the colour target and the screen stayed black.
+// ClearFlags: Color 1, Depth 2, Stencil 4 (stock clears stencil along with depth).
+static void (*real_cb_clear_rt)(void *, bool, bool, float *, float);
+static WINAPI void cb_clear_rt(void *cb, int flags, float *color, float depth) {
+    real_cb_clear_rt(cb, (flags & 6) != 0, (flags & 1) != 0, color, depth);
+}
+
 void wisps_fix_metal_format_caps(void);   // bridge.c
 static void (*real_rt_create)(void *);
 static WINAPI void ov_rt_create(void *rt) {
@@ -1314,6 +1337,9 @@ void *moon_wrap_icall(const char *name, void *mac_fn) {
     TRACE_WRAP("UnityEngine.Experimental.Rendering.ScriptableRenderContext::DrawRenderers_Internal_Injected", real_draw_renderers, tr_draw_renderers)
     TRACE_WRAP("UnityEngine.Experimental.Rendering.ScriptableRenderContext::ExecuteCommandBuffer_Internal_Injected", real_exec_cb, tr_exec_cb)
     if (!strcmp(name, "UnityEngine.RenderTexture::Internal_Create")) { real_rt_create = mac_fn; return (void *)ov_rt_create; }
+    if (!strcmp(name, "UnityEngine.Rendering.CommandBuffer::ClearRenderTarget_Injected")) {
+        real_cb_clear_rt = mac_fn; return (void *)cb_clear_rt;
+    }
     if (!strcmp(name, "UnityEngine.Experimental.Rendering.CullResults::GetCullingParameters_Internal")) {
         real_get_cull_params = mac_fn; return (void *)ov_get_cull_params;
     }
