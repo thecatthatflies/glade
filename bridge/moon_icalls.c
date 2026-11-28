@@ -980,6 +980,81 @@ static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *
         }
         os_unfair_lock_unlock(&tab_lock);
         fprintf(stderr, "[trace %d] side table: %zu objects, %zu moon-hidden, %zu disabled by scripts\n", g_frame, n, hidden, user_off);
+        if (getenv("WISPS_TRACE_RENDERERS")) {   // every live renderer: name, state, bounds
+            MAC(find_all, void *(*)(void *), "Object::FindObjectsOfType");
+            MAC(get_go, void *(*)(void *), "Component::get_gameObject");
+            MAC(go_layer, int (*)(void *), "GameObject::get_layer");
+            MAC(go_active, u8 (*)(void *), "GameObject::get_activeInHierarchy");
+            MAC(r_enabled, u8 (*)(void *), "Renderer::get_enabled");
+            MAC(r_visible, u8 (*)(void *), "Renderer::get_isVisible");
+            MAC(r_rlm, uint32_t (*)(void *), "Renderer::get_renderingLayerMask");
+            MAC(r_bounds, void (*)(void *, float *), "Renderer::get_bounds_Injected");
+            void *type = type_object("UnityEngine.CoreModule", "UnityEngine", "Renderer");
+            MAC(find_incl, void *(*)(void *), "Resources::FindObjectsOfTypeAll");    // inactive ones too
+            const char *only = getenv("WISPS_TRACE_RENDERERS");                     // "1" or a,b,c names
+            uint8_t *arr = type ? (strcmp(only, "1") ? find_incl(type) : find_all(type)) : NULL;
+            size_t len = arr ? *(size_t *)(arr + 24) : 0;
+            fprintf(stderr, "[trace %d] %zu live renderers\n", g_frame, len);
+            for (size_t i = 0; i < len; i++) {
+                void *r = *(void **)(arr + 32 + 8 * i);
+                void *go = get_go(r);
+                if (strcmp(only, "1")) {               // name filter
+                    char nm0[96]; obj_name(go, nm0, sizeof nm0);
+                    int hit = 0;
+                    char list[512]; snprintf(list, sizeof list, "%s", only);
+                    for (char *q = strtok(list, ","); q; q = strtok(NULL, ",")) if (!strcmp(q, nm0)) hit = 1;
+                    if (!hit) continue;
+                }
+                MAC(go_self, u8 (*)(void *), "GameObject::get_activeSelf");
+                fprintf(stderr, "[trace %d] activeSelf %d ", g_frame, go_self(go));
+                float bb[6] = {0};
+                r_bounds(r, bb);
+                char nm[96];
+                DLL(obj_class, void *(WINAPI *)(void *), "il2cpp_object_get_class");
+                DLL(class_name, const char *(WINAPI *)(void *), "il2cpp_class_get_name");
+                fprintf(stderr, "[trace %d] %s", g_frame, class_name(obj_class(r)));
+                fprintf(stderr, " renderer '%s' layer %d active %d enabled %d visible %d rlm %#x center (%.1f %.1f %.1f) extents (%.1f %.1f %.1f)\n",
+                        obj_name(go, nm, sizeof nm), go_layer(go), go_active(go), r_enabled(r), r_visible(r), r_rlm(r),
+                        bb[0], bb[1], bb[2], bb[3], bb[4], bb[5]);
+            }
+        }
+        if (getenv("WISPS_TRACE_RENDERERS")) {   // every live MeshFilter: its mesh, vertex count, bounds
+            MAC(find_all, void *(*)(void *), "Object::FindObjectsOfType");
+            MAC(get_go, void *(*)(void *), "Component::get_gameObject");
+            MAC(mf_mesh, void *(*)(void *), "MeshFilter::get_sharedMesh");
+            MAC(mesh_vc, int (*)(void *), "Mesh::get_vertexCount");
+            MAC(mesh_bounds, void (*)(void *, float *), "Mesh::get_bounds_Injected");
+            void *type = type_object("UnityEngine.CoreModule", "UnityEngine", "MeshFilter");
+            uint8_t *arr = type ? find_all(type) : NULL;
+            size_t len = arr ? *(size_t *)(arr + 24) : 0;
+            for (size_t i = 0; i < len; i++) {
+                void *mf = *(void **)(arr + 32 + 8 * i);
+                void *mesh = mf_mesh(mf);
+                float bb[6] = {0};
+                if (mesh) mesh_bounds(mesh, bb);
+                char a1[96], a2[96];
+                fprintf(stderr, "[trace %d] meshfilter '%s' mesh '%s' %d verts extents (%.2f %.2f %.2f)\n", g_frame,
+                        obj_name(get_go(mf), a1, sizeof a1), obj_name(mesh, a2, sizeof a2), mesh ? mesh_vc(mesh) : -1, bb[3], bb[4], bb[5]);
+            }
+        }
+        if (getenv("WISPS_TRACE_PARTICLES")) {   // every live particle system: playback state
+            MAC(find_all, void *(*)(void *), "Object::FindObjectsOfType");
+            MAC(get_go, void *(*)(void *), "Component::get_gameObject");
+            MAC(ps_playing, u8 (*)(void *), "ParticleSystem::get_isPlaying");
+            MAC(ps_emitting, u8 (*)(void *), "ParticleSystem::get_isEmitting");
+            MAC(ps_paused, u8 (*)(void *), "ParticleSystem::get_isPaused");
+            MAC(ps_count, int (*)(void *), "ParticleSystem::get_particleCount");
+            MAC(ps_time, float (*)(void *), "ParticleSystem::get_time");
+            void *type = type_object("UnityEngine.ParticleSystemModule", "UnityEngine", "ParticleSystem");
+            uint8_t *arr = type ? find_all(type) : NULL;
+            size_t len = arr ? *(size_t *)(arr + 24) : 0;
+            for (size_t i = 0; i < len; i++) {
+                void *ps = *(void **)(arr + 32 + 8 * i);
+                char nm[96];
+                fprintf(stderr, "[trace %d] particles '%s' playing %d emitting %d paused %d count %d time %g\n", g_frame,
+                        obj_name(get_go(ps), nm, sizeof nm), ps_playing(ps), ps_emitting(ps), ps_paused(ps), ps_count(ps), ps_time(ps));
+            }
+        }
         MAC(scene_count, int (*)(void), "SceneManagement.SceneManager::get_sceneCount");
         MAC(scene_at, void (*)(int, int32_t *), "SceneManagement.SceneManager::GetSceneAt_Injected");
         MAC(scene_name, void *(*)(int), "SceneManagement.Scene::GetNameInternal");
@@ -1025,7 +1100,27 @@ static WINAPI float tr_get_dt(void) {         // debugging: WISPS_TRACE_DT logs 
     if (++n % 600 == 0) fprintf(stderr, "[moon] Time.deltaTime call %d -> %g\n", n, v);
     return v;
 }
+static void (*real_mf_set_mesh)(void *, void *);
+static WINAPI void tr_mf_set_mesh(void *mf, void *mesh) {   // WISPS_TRACE_SETMESH: who assigns meshes
+    extern uint8_t *pe_image_base_for_diag;
+    MAC(get_go, void *(*)(void *), "Component::get_gameObject");
+    char a1[96], a2[96];
+    fprintf(stderr, "[moon] MeshFilter.sharedMesh of '%s' = '%s' from GameAssembly.dll+%#lx\n", obj_name(get_go(mf), a1, sizeof a1),
+            obj_name(mesh, a2, sizeof a2), (unsigned long)((uint8_t *)__builtin_return_address(0) - pe_image_base_for_diag));
+    real_mf_set_mesh(mf, mesh);
+}
+static void (*real_mf_set_mesh2)(void *, void *);
+static WINAPI void tr_mf_set_mesh2(void *mf, void *mesh) {
+    extern uint8_t *pe_image_base_for_diag;
+    MAC(get_go, void *(*)(void *), "Component::get_gameObject");
+    char a1[96], a2[96];
+    fprintf(stderr, "[moon] MeshFilter.mesh of '%s' = '%s' from GameAssembly.dll+%#lx\n", obj_name(get_go(mf), a1, sizeof a1),
+            obj_name(mesh, a2, sizeof a2), (unsigned long)((uint8_t *)__builtin_return_address(0) - pe_image_base_for_diag));
+    real_mf_set_mesh2(mf, mesh);
+}
 void *moon_wrap_icall(const char *name, void *mac_fn) {
+    if (getenv("WISPS_TRACE_SETMESH") && !strcmp(name, "UnityEngine.MeshFilter::set_sharedMesh")) { real_mf_set_mesh = mac_fn; return (void *)tr_mf_set_mesh; }
+    if (getenv("WISPS_TRACE_SETMESH") && !strcmp(name, "UnityEngine.MeshFilter::set_mesh")) { real_mf_set_mesh2 = mac_fn; return (void *)tr_mf_set_mesh2; }
     if (getenv("WISPS_TRACE_DT") && !strcmp(name, "UnityEngine.Time::get_deltaTime")) { real_get_dt = mac_fn; return (void *)tr_get_dt; }
     TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::Blit_Texture_Injected", real_cb_blit_tex, tr_cb_blit_tex)
     TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::Blit_Identifier_Injected", real_cb_blit_id, tr_cb_blit_id)
