@@ -790,6 +790,7 @@ void wisps_watch_tick(int frame);         // watch.c
 void wisps_rtdump_tick(int frame);        // rtdump.c
 void wisps_mtl_trace_frame(int on);       // mtltrace.m
 void wisps_keys_tick(int frame);          // keys.m
+void wisps_mods_tick(int frame);          // mods.c
 void plugins_wwise_debug(int frame);      // loader/plugins.c
 void bridge_dump_icall_sigs(const char *path);   // callbacks.c
 static const char *obj_name(void *o, char *buf, size_t n);
@@ -875,14 +876,23 @@ static WINAPI void frame_timings_capture(void) {
     static int mtl_frame = -1;
     if (mtl_frame == -1) mtl_frame = getenv("WISPS_MTL_TRACE") ? atoi(getenv("WISPS_MTL_TRACE")) : 0;
     if (mtl_frame > 0) wisps_mtl_trace_frame(frame >= mtl_frame && frame <= mtl_frame + 1);   // two frames: one full frame sits between hooks
-    if (frame % 120 == 0 && getenv("WISPS_FPS")) {          // frame rate, every 120 frames
-        static struct timespec last;
-        struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
-        if (last.tv_sec) {
-            double dt = (double)(now.tv_sec - last.tv_sec) + (now.tv_nsec - last.tv_nsec) / 1e9;
-            fprintf(stderr, "[moon] frame %d: %.1f fps\n", frame, 120 / dt);
+    // Moon's profiler hook runs twice a frame once the title screen is up, so the frame rate and
+    // the mods' per-frame callback go by the engine's own frame count.
+    MAC(unity_frame_count, int (*)(void), "Time::get_frameCount");
+    static int last_unity_frame = -1;
+    int uf = unity_frame_count();
+    if (uf != last_unity_frame) {
+        last_unity_frame = uf;
+        wisps_mods_tick(uf);
+        if (uf % 120 == 0 && getenv("WISPS_FPS")) {           // frame rate, every 120 frames
+            static struct timespec last;
+            struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+            if (last.tv_sec) {
+                double dt = (double)(now.tv_sec - last.tv_sec) + (now.tv_nsec - last.tv_nsec) / 1e9;
+                fprintf(stderr, "[moon] frame %d (hook %d): %.1f fps\n", uf, frame, 120 / dt);
+            }
+            last = now;
         }
-        last = now;
     }
     for (int i = 0; i < nframes; i++) {
         if (frames[i] != frame) continue;
