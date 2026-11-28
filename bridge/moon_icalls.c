@@ -608,7 +608,18 @@ static WINAPI float ret_zero_f(void) { return 0; }
 static WINAPI uint64_t ret_zero_u64(void) { return 0; }
 
 // ---- Moon's native verlet animation (not implemented yet) ---------------------------------
-static WINAPI u8 verlet_create(void *graph, void *handle) { (void)graph; (void)handle; return 0; }
+// The playable is a plain one with one input, which an animation graph passes through: the pose
+// arrives without the verlet secondary motion (cloth, ears, tails) instead of no playable at all,
+// which made the game throw "The Playable is null" every frame.
+static WINAPI u8 verlet_create(void *graph, void *handle) {
+    static u8 (*create)(void *, void *);
+    static void (*set_inputs)(void *, int32_t);
+    if (!create) create = (u8 (*)(void *, void *))bridge_mac_icall("UnityEngine.Playables.PlayableGraph::CreatePlayableHandle_Injected");
+    if (!set_inputs) set_inputs = (void (*)(void *, int32_t))bridge_mac_icall("UnityEngine.Playables.PlayableHandle::SetInputCount_Injected");
+    if (!create || !create(graph, handle)) return 0;
+    if (set_inputs) set_inputs(handle, 1);
+    return 1;
+}
 static WINAPI int32_t verlet_begin_group(void *h) { (void)h; return 0; }
 
 // ---- registration -----------------------------------------------------------------------------
@@ -886,6 +897,26 @@ static WINAPI void frame_timings_capture(void) {
     if (uf != last_unity_frame) {
         last_unity_frame = uf;
         glade_mods_tick(uf);
+        // GLADE_FRAMETIMES=<file>: every frame's time, for tools/bench.py ("<frame> <ms> <unix time>").
+        static FILE *ft_file;
+        static int ft_state = -1;
+        static struct timespec ft_last;
+        if (ft_state < 0) {
+            const char *p = getenv("GLADE_FRAMETIMES");
+            ft_file = p ? fopen(p, "w") : NULL;
+            if (ft_file) setvbuf(ft_file, NULL, _IOFBF, 1 << 16);
+            ft_state = ft_file != NULL;
+        }
+        if (ft_state) {
+            struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+            if (ft_last.tv_sec) {
+                struct timespec wall; clock_gettime(CLOCK_REALTIME, &wall);
+                fprintf(ft_file, "%d %.3f %.3f\n", uf, (now.tv_sec - ft_last.tv_sec) * 1e3 + (now.tv_nsec - ft_last.tv_nsec) / 1e6,
+                        wall.tv_sec + wall.tv_nsec / 1e9);
+                if (uf % 60 == 0) fflush(ft_file);
+            }
+            ft_last = now;
+        }
         static int fps_log = -1;     // read once: getenv takes a lock, and the gc suspends threads anywhere
         if (fps_log < 0) fps_log = getenv("GLADE_FPS") != NULL;
         if (uf % 120 == 0 && fps_log) {           // frame rate, every 120 frames
