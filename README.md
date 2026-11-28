@@ -55,27 +55,27 @@ it checks your copy, downloads unity 2018.4.24f1's mac player straight from unit
 <summary>build it by hand (for devs)</summary>
 
 ```sh
-# Unity 2018.4.24f1, unpacked (not installed)
+# unity 2018.4.24f1, unpacked (not installed)
 pkgutil --expand-full Unity-2018.4.24f1.pkg tools/unity/editor/pkg
 pkgutil --expand-full UnitySetup-Mac-IL2CPP-Support-for-Editor-2018.4.24f1.pkg tools/unity/mac-il2cpp
 
-# HLSLcc and the shader translator
+# hlslcc and the shader translator
 git clone https://github.com/Unity-Technologies/HLSLcc tools/HLSLcc
 git -C tools/HLSLcc apply ../patches/hlslcc-metal-matrix-array-index.patch
 cmake -S tools/HLSLcc -B tools/HLSLcc/build -DCMAKE_POLICY_VERSION_MINIMUM=3.5 && cmake --build tools/HLSLcc/build
 clang++ -std=c++17 -O2 -Itools/HLSLcc/include tools/dxbc2metal/dxbc2metal.cpp \
   -Ltools/HLSLcc/build -lhlslcc -Wl,-rpath,@executable_path/../HLSLcc/build -o tools/dxbc2metal/dxbc2metal
 
-# Your copy of the game: the folder with GameAssembly.dll and oriandthewillofthewisps-pc_Data
+# your copy of the game: the folder with GameAssembly.dll and oriandthewillofthewisps-pc_Data
 export GLADE_GAME_DIR="$HOME/Games/Ori-WotW-PC"
 
-# Metal shaders for the game's data files (slow, low priority, resumable)
+# metal shaders for the game's data files (slow, low priority, resumable)
 tools/unityshader/addmetal_all.sh "$GLADE_GAME_DIR/oriandthewillofthewisps-pc_Data"
 
-# The app: Unity's Mac player + the bridge + your GameAssembly.dll + converted data
+# the app: unity's mac player + the bridge + your GameAssembly.dll + converted data
 tools/make_app.sh
 
-# Run it headless, with Unity's log and the bridge's output in the terminal
+# run it headless, with unity's log and the bridge's output in the terminal
 build/WotW.app/Contents/MacOS/UnityPlayer -batchmode -nographics -logFile -
 ```
 
