@@ -19,7 +19,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
-LC_SEGMENT_64, LC_SYMTAB, LC_FUNCTION_STARTS = 0x19, 0x2, 0x26
+LC_SEGMENT_64, LC_SYMTAB, LC_FUNCTION_STARTS, LC_DATA_IN_CODE = 0x19, 0x2, 0x26, 0x29
 
 
 class MachO:
@@ -32,6 +32,7 @@ class MachO:
         self.secs = []                       # (segment, section, addr, size, file offset)
         self.segs = []                       # (name, vmaddr, vmsize, fileoff)
         starts_off = starts_size = None
+        dic_off = dic_size = 0
         symoff = nsyms = stroff = None
         off = 32
         for _ in range(ncmds):
@@ -47,6 +48,8 @@ class MachO:
                     self.secs.append((seg, sect, addr, ssize, soff))
             elif cmd == LC_FUNCTION_STARTS:
                 starts_off, starts_size = struct.unpack_from("<II", self.d, off + 8)
+            elif cmd == LC_DATA_IN_CODE:
+                dic_off, dic_size = struct.unpack_from("<II", self.d, off + 8)
             elif cmd == LC_SYMTAB:
                 symoff, nsyms, stroff, _ = struct.unpack_from("<IIII", self.d, off + 8)
             off += size
@@ -70,6 +73,15 @@ class MachO:
                     break
                 addr += v
                 self.starts.append(addr)
+        # Data in the code (jump tables): (start, end) by address, from LC_DATA_IN_CODE, whose
+        # entries are file offsets.
+        self.data = []
+        for i in range(dic_size // 8):
+            foff, length, _ = struct.unpack_from("<IHH", self.d, dic_off + 8 * i)
+            a = self.off_to_addr(foff)
+            if a is not None:
+                self.data.append((a, a + length))
+        self.data.sort()
         self.names = {}
         if symoff is not None:
             for i in range(nsyms):
@@ -85,6 +97,15 @@ class MachO:
         """(start, end) of every function in __text, in address order."""
         s = sorted(x for x in self.starts if self.text[0] <= x < self.text[1])
         return list(zip(s, s[1:] + [self.text[1]]))
+
+    def off_to_addr(self, off):
+        for _, vmaddr, vmsize, fileoff in self.segs:
+            if fileoff <= off < fileoff + vmsize and (fileoff or vmaddr == self.base):
+                return vmaddr + off - fileoff
+        return None
+
+    def read32s(self, addr):
+        return struct.unpack_from("<i", self.d, self.addr_to_off(addr))[0]
 
     def addr_to_off(self, addr):
         for _, vmaddr, vmsize, fileoff in self.segs:
@@ -108,7 +129,7 @@ def survey(m):
     ok, why = 0, collections.Counter()
     for start, end in funcs:
         try:
-            lift.lift_function(m.path, start, end, insns.get(start))
+            lift.lift_function(m.path, start, end, insns.get(start), slide="slide", image=m)
             ok += 1
         except lift.Unsupported as e:
             reason = str(e)

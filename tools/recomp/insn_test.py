@@ -59,6 +59,10 @@ CASES = [
     "mov qword ptr [rip + _counter], rcx\nadd qword ptr [rip + _counter], 7\nmov rax, qword ptr [rip + _counter]",
     "call _helper", "mov rdx, r9\ncall _helper\nadd rax, rdx", "jmp _helper",
     "lea rax, [rip + _helper]\ncall rax",
+    # a clang switch: the jump table sits in the code after the function's body
+    "cmp rcx, 3\nja Lsw_d\nlea rdx, [rip + Lsw_t]\nmovsxd rax, dword ptr [rdx + 4*rcx]\nadd rax, rdx\njmp rax\n"
+    "Lsw_0: mov eax, 10\nret\nLsw_1: mov eax, 20\nret\nLsw_2: lea rax, [r8 + 30]\nret\nLsw_3: mov eax, 40\nret\n"
+    "Lsw_d: mov eax, 99\nret\n.p2align 2\nLsw_t: .long Lsw_0 - Lsw_t, Lsw_1 - Lsw_t, Lsw_2 - Lsw_t, Lsw_3 - Lsw_t",
 ]
 
 
@@ -72,7 +76,8 @@ def main():
         f.write(".intel_syntax noprefix\n.data\n.p2align 4\n_data: .quad 0x1122334455667788, 0x99aabbccddeeff00\n"
                 "_counter: .quad 0\n.text\n.p2align 4\n_helper:\n  lea rax, [rcx + 42]\n  ret\n")
         for i, case in enumerate(CASES):
-            f.write(f".globl _t_{i}\n.p2align 4\n_t_{i}:\n" + "".join(f"  {x}\n" for x in case.split("\n")) + "  ret\n")
+            body = "".join(f"  {x}\n" for x in case.split("\n"))
+            f.write(f".globl _t_{i}\n.p2align 4\n_t_{i}:\n" + body + ("" if ".long" in case else "  ret\n"))
     lib = os.path.join(OUT, "tests.dylib")
     subprocess.run(["clang", "-arch", "x86_64", "-dynamiclib", asm, "-o", lib], check=True)
     m = macho.MachO(lib)
@@ -83,7 +88,7 @@ def main():
     for i, case in enumerate(CASES):
         va = addr[f"_t_{i}"]
         try:
-            lifted.append(lift.lift_function(lib, va, end[va], slide="insn_slide").replace(f"f_{va:x}", f"lifted_{i}"))
+            lifted.append(lift.lift_function(lib, va, end[va], slide="insn_slide", image=m).replace(f"f_{va:x}", f"lifted_{i}"))
             entries.append(f'  {{"t_{i}", lifted_{i}, "{case.replace(chr(10), "; ")}"}},\n')
         except lift.Unsupported as e:
             print(f"not lifted: {case.replace(chr(10), '; ')}: {e}")

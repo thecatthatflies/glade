@@ -67,6 +67,64 @@ class Operand:
 MEM = re.compile(r"^(?:(byte|word|dword|qword|xmmword) ptr )?(?:([a-z]s):)?\[(.*)\]$")
 
 
+CLANG_LOAD = re.compile(r"dword ptr \[(\w+) \+ 4\*(\w+)\]$")
+RIP_LEA = re.compile(r"\[rip ([+-]) (0x[0-9a-f]+)\]$")
+
+
+def find_switches_clang(insns, image, start, end):
+    """clang's switch: cmp idx, N; ja default; ...; lea base, [rip + table]; movsxd r,
+    dword ptr [base + 4*idx]; add r, base; jmp r. Table entries are offsets from the table.
+    Returns {jmp va: [targets]}."""
+    out = {}
+    for k, (va, mn, ops) in enumerate(insns):
+        if mn != "jmp" or ops not in REGS or k < 3:
+            continue
+        r = REGS[ops][0]
+        add, load = insns[k - 1], None
+        if add[1] != "add":
+            continue
+        a, _, base = add[2].partition(", ")
+        if a not in REGS or REGS[a][0] != r or base not in REGS:
+            continue
+        table = idx = None
+        for j in range(k - 2, max(-1, k - 10), -1):
+            pmn, pops = insns[j][1], insns[j][2]
+            m = CLANG_LOAD.search(pops) if pmn == "movsxd" and load is None else None
+            if m and REGS.get(m.group(1), (None,))[0] == REGS[base][0]:
+                load, idx = j, m.group(2)
+                continue
+            if load is not None and pmn == "lea":
+                d, _, src = pops.partition(", ")
+                lm = RIP_LEA.search(src)
+                if d in REGS and REGS[d][0] == REGS[base][0] and lm:
+                    disp = int(lm.group(2), 16) * (1 if lm.group(1) == "+" else -1)
+                    table = insns[j + 1][0] + disp
+                    break
+        if table is None:
+            continue
+        bound = None
+        for j in range(load - 1, max(-1, load - 16), -1):
+            pmn, pops = insns[j][1], insns[j][2]
+            if pmn == "cmp":
+                a, _, b = pops.partition(", ")
+                if a in REGS and REGS[a][0] == REGS[idx][0] and re.fullmatch(r"0x[0-9a-f]+|\d+", b):
+                    bound = int(b, 0)
+                break
+        if bound is None or bound > 4096:
+            continue
+        try:
+            targets = [table + image.read32s(table + 4 * i) for i in range(bound + 1)]
+        except (TypeError, Exception):
+            continue
+        if all(start <= x < end for x in targets):
+            out[va] = targets
+            SWITCH_TABLES[va] = table
+    return out
+
+
+SWITCH_TABLES = {}  # jmp va -> its table's address (clang)
+
+
 def parse_operand(text, next_va):
     t = text.strip()
     if t in REGS:
@@ -804,7 +862,8 @@ def find_switches(insns, pe, start, end):
     return out
 
 
-def lift_function(dll, start, end, insns=None, pe=None, slide=None):
+def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
+    """image: a macho.MachO for a Mach-O image (its data in code and jump tables)."""
     SLIDE[0] = slide
     # A linear sweep over a whole section (disassemble_all) can run out of step after data in the
     # code, such as the previous function's jump table, and swallow this function's first bytes.
@@ -813,6 +872,18 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None):
     if insns is None or not insns or insns[0][0] != start:
         insns = disassemble(dll, start, end)
     insns = list(insns)
+    if image is not None and image.data:     # jump tables in the code are data, not instructions
+        import bisect
+        ds = [a for a, _ in image.data]
+        def in_data(va):
+            i = bisect.bisect_right(ds, va) - 1
+            return i >= 0 and va < image.data[i][1]
+        insns = [x for x in insns if not in_data(x[0])]
+    clang_switches = {}
+    if image is not None:                    # clang puts jump tables in the code, after the function's
+        clang_switches = find_switches_clang(insns, image, start, end)   # code: drop what the
+        tables = [(SWITCH_TABLES[v], SWITCH_TABLES[v] + 4 * len(t)) for v, t in clang_switches.items()]  # sweep made of them
+        insns = [x for x in insns if not any(a <= x[0] < b for a, b in tables)]
     ranges = [(start, end)]
     entries = set()
     if pe is not None:
@@ -849,7 +920,7 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None):
             if last and last[-1][1] not in ("ret", "jmp", "int3", "call"):
                 raise Unsupported("a piece falls off its end")
     SWITCHES.clear()
-    SWITCHES.update(find_switches(insns, pe, start, end))
+    SWITCHES.update(find_switches(insns, pe, start, end) if image is None else clang_switches)
     targets = {x for ts in SWITCHES.values() for x in ts}
     if not targets <= labels:
         raise Unsupported("switch target between instructions")
