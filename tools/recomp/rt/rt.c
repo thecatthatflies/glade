@@ -2,6 +2,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <mach/mach.h>
 #include <sys/mman.h>
 
 #include "recomp.h"
@@ -67,21 +68,21 @@ const unsigned char *rt_enabled;
 
 // The images with lifted code: GameAssembly (set first, by rt_set_table) and any image dyld
 // slides, whose table is keyed by its unslid addresses (rt_add_image).
-typedef struct { uint64_t slide, lo, hi; const lifted_entry *table; unsigned count; } rt_image;
+typedef struct { uint64_t slide, lo, hi; const lifted_entry *table; unsigned count; const unsigned char *enabled; } rt_image;
 static rt_image images[4];
 static unsigned nimages;
 
-static void set_image(unsigned k, uint64_t slide, const lifted_entry *t, unsigned count) {
-    images[k] = (rt_image){slide, count ? t[0].va : 1, count ? t[count - 1].va : 0, t, count};
+static void set_image(unsigned k, uint64_t slide, const lifted_entry *t, unsigned count, const unsigned char *enabled) {
+    images[k] = (rt_image){slide, count ? t[0].va : 1, count ? t[count - 1].va : 0, t, count, enabled};
 }
 void rt_set_table(const lifted_entry *t, unsigned count) {
-    set_image(0, 0, t, count);
+    set_image(0, 0, t, count, NULL);
     if (!nimages) nimages = 1;
 }
-int rt_add_image(uint64_t slide, const lifted_entry *t, unsigned count) {
+int rt_add_image(uint64_t slide, const lifted_entry *t, unsigned count, const unsigned char *enabled) {
     if (nimages == 0) nimages = 1;           // slot 0 stays GameAssembly's
     if (nimages == sizeof images / sizeof *images) return -1;
-    set_image(nimages++, slide, t, count);
+    set_image(nimages++, slide, t, count, enabled);
     return 0;
 }
 
@@ -105,7 +106,8 @@ lifted_fn rt_lookup(uint64_t va) {
         if (v < im->lo || v > im->hi) continue;
         long i = find(im, v);
         if (i < 0) return 0;
-        return k || !rt_enabled || rt_enabled[i] ? im->table[i].fn : 0;
+        const unsigned char *en = k ? im->enabled : rt_enabled;
+        return !en || en[i] ? im->table[i].fn : 0;
     }
     return 0;
 }
@@ -173,7 +175,13 @@ int rt_patch(uint64_t va, lifted_fn f) {
     uint8_t stub[RT_PATCH_SIZE] = {0xff, 0x25, 0, 0, 0, 0};                              // jmp [rip + 0]
     memcpy(stub + 6, &tramp, 8);
     uintptr_t page = va & ~0xfffull, pend = (va + RT_PATCH_SIZE + 0xfff) & ~0xfffull;
-    if (mprotect((void *)page, pend - page, PROT_READ | PROT_WRITE | PROT_EXEC)) return -1;
+    if (mprotect((void *)page, pend - page, PROT_READ | PROT_WRITE | PROT_EXEC)) {
+        // An image dyld mapped: its code pages can't become writable, but the process can get its
+        // own copy of them (VM_PROT_COPY), patch that, and make it executable again.
+        if (vm_protect(mach_task_self(), page, pend - page, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY)) return -1;
+        memcpy((void *)(uintptr_t)va, stub, sizeof stub);
+        return vm_protect(mach_task_self(), page, pend - page, FALSE, VM_PROT_READ | VM_PROT_EXECUTE) ? -1 : 0;
+    }
     memcpy((void *)(uintptr_t)va, stub, sizeof stub);
     mprotect((void *)page, pend - page, PROT_READ | PROT_EXEC);
     return 0;

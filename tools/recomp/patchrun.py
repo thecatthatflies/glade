@@ -31,13 +31,13 @@ KEYS = "9000:36,9700:36,10400:36,11100:36,11800:36,16000:123:900"   # through th
 PART_BYTES = 300 << 20
 
 
-def link(out, chunk_objs, table_obj, rt_objs, mod_obj):
+def link(out, chunk_objs, table_obj, rt_objs, mod_obj, name="lifted"):
     """Links the patch mod. Rosetta's translation breaks for code more than a few GB into one
     image (suspending a thread there asserts), so the lifted code is split over libraries of
     about PART_BYTES of objects, beside a core library with the runtime they all link against:
-    mods/lifted.dylib (table, patching) -> mods/lifted/part_N.dylib -> mods/lifted/core.dylib.
+    mods/<name>.dylib (table, patching) -> mods/<name>/<name>_N.dylib -> mods/<name>/core.dylib.
     The parts live in a subfolder so the mod loader doesn't take them for mods."""
-    libs = os.path.join(out, "mods", "lifted")
+    libs = os.path.join(out, "mods", name)
     os.makedirs(libs, exist_ok=True)
     for old in os.listdir(libs):
         os.remove(os.path.join(libs, old))
@@ -53,10 +53,10 @@ def link(out, chunk_objs, table_obj, rt_objs, mod_obj):
         size += os.path.getsize(o)
     parts = []
     for i, g in enumerate(groups):
-        parts.append(os.path.join(libs, f"part_{i}.dylib"))
-        subprocess.run([*dylib, *g, core, "-install_name", f"@rpath/part_{i}.dylib", "-Wl,-rpath,@loader_path", "-o", parts[-1]], check=True)
-    subprocess.run([*dylib, table_obj, mod_obj, core, *parts, "-Wl,-rpath,@loader_path/lifted",
-                    "-o", os.path.join(out, "mods", "lifted.dylib")], check=True)
+        parts.append(os.path.join(libs, f"{name}_{i}.dylib"))
+        subprocess.run([*dylib, *g, core, "-install_name", f"@rpath/{name}_{i}.dylib", "-Wl,-rpath,@loader_path", "-o", parts[-1]], check=True)
+    subprocess.run([*dylib, table_obj, mod_obj, core, *parts, f"-Wl,-rpath,@loader_path/{name}",
+                    "-o", os.path.join(out, "mods", f"{name}.dylib")], check=True)
 
 
 def function_entries(pe):

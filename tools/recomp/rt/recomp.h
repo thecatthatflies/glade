@@ -163,4 +163,5 @@ extern const unsigned lifted_count;
 void rt_set_table(const lifted_entry *table, unsigned count);
 // Another image with lifted code, one dyld slides (UnityPlayer.dylib): its table is keyed by the
 // image's own addresses, and `slide` is where dyld put it relative to those.
-int rt_add_image(uint64_t slide, const lifted_entry *table, unsigned count);
+// `enabled` (one byte per table entry, or NULL for all) limits it to a subset, as rt_enabled does.
+int rt_add_image(uint64_t slide, const lifted_entry *table, unsigned count, const unsigned char *enabled);
