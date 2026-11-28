@@ -520,3 +520,8 @@ a little height ("vert+"): the menus and hud, which are part of the scene, stay 
 the window every frame. not yet checked by eye in play (the step before it filled the screen
 without stretching, with the menus' sides cut). `GLADE_LETTERBOX=1` brings the bars back. (a first attempt that forced
 the cameras' viewports full screen stretched the game's finished 16:9 image instead.)
+
+update: 16:10 is dropped for now. the fill above made the world right but the menus and hud are
+laid out for 16:9 and stayed cut off; doing it properly means reworking the game's ui. the
+patches are gone and the options menu offers 16:9 sizes only (the widest is the fullscreen
+area's own width, 3600x2025 on that macbook, drawn 1:1 with the game's bars above and below).
