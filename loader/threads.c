@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "sync.h"
+#include "pe.h"
 #include "teb.h"
 
 typedef DWORD (WINAPI *thread_start_fn)(void *);
@@ -71,6 +72,13 @@ WINAPI void *s_CreateThread(void *sa, size_t stack, thread_start_fn start, void 
     if (pthread_create(&t->pt, &a, thread_entry, o)) { pthread_attr_destroy(&a); return NULL; }
     pthread_attr_destroy(&a);
     if (tid) { uint64_t id; pthread_threadid_np(t->pt, &id); *tid = (DWORD)id; }
+    if (getenv("WISPS_TRACE_THREADS")) {                 // start address, as a plug-in's own address where it is one
+        extern const pe_image *plugins_module_for(uint64_t addr);
+        const pe_image *m = plugins_module_for((uint64_t)(uintptr_t)start);
+        fprintf(stderr, "[threads] CreateThread start %#llx%s%s\n",
+                (unsigned long long)(m ? (uint64_t)(uintptr_t)start - (uint64_t)(uintptr_t)m->base + m->preferred : (uint64_t)(uintptr_t)start),
+                m ? " (plug-in)" : "", t->suspended ? " suspended" : "");
+    }
     return h;
 }
 

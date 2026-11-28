@@ -232,7 +232,7 @@ static WINAPI HRESULT ac_init(com *s, int share, DWORD flags, int64_t duration, 
 }
 static WINAPI HRESULT ac_bufsize(com *s, uint32_t *n) { TRACE("ac_bufsize\n"); (void)s; if (!st.initialized) return AUDCLNT_E_NOT_INITIALIZED; *n = st.frames; return S_OK; }
 static WINAPI HRESULT ac_latency(com *s, int64_t *t) { TRACE("ac_latency\n"); (void)s; *t = (int64_t)PERIOD * 10000000 / RATE; return S_OK; }
-static WINAPI HRESULT ac_padding(com *s, uint32_t *n) { TRACE("ac_padding\n");
+static WINAPI HRESULT ac_padding(com *s, uint32_t *n) {
     (void)s;
     if (!st.initialized) return AUDCLNT_E_NOT_INITIALIZED;
     *n = (uint32_t)(atomic_load(&st.written) - atomic_load(&st.played));
@@ -278,7 +278,7 @@ static void *ac_vtbl[] = {ac_qi, add_ref, release, ac_init, ac_bufsize, ac_laten
 
 // IAudioRenderClient
 static WINAPI HRESULT rc_qi(com *s, const GUID *iid, void **out) { TRACE("rc_qi\n"); return qi_for(s, iid, &IID_IAudioRenderClient, out); }
-static WINAPI HRESULT rc_get(com *s, uint32_t n, uint8_t **data) { TRACE("rc_get\n");
+static WINAPI HRESULT rc_get(com *s, uint32_t n, uint8_t **data) {
     (void)s;
     uint32_t padding = (uint32_t)(atomic_load(&st.written) - atomic_load(&st.played));
     if (n > st.frames - padding) return AUDCLNT_E_BUFFER_TOO_LARGE;
@@ -286,7 +286,7 @@ static WINAPI HRESULT rc_get(com *s, uint32_t n, uint8_t **data) { TRACE("rc_get
     *data = (uint8_t *)st.staging;
     return S_OK;
 }
-static WINAPI HRESULT rc_release(com *s, uint32_t n, DWORD flags) { TRACE("rc_release\n");
+static WINAPI HRESULT rc_release(com *s, uint32_t n, DWORD flags) {
     (void)s;
     uint64_t w = atomic_load(&st.written);
     for (uint32_t i = 0; i < n && i < st.staged; i++) {
@@ -294,6 +294,14 @@ static WINAPI HRESULT rc_release(com *s, uint32_t n, DWORD flags) { TRACE("rc_re
         for (uint32_t c = 0; c < st.channels; c++) dst[c] = (flags & 2) ? 0 : st.staging[i * st.channels + c];   // BUFFERFLAGS_SILENT
     }
     atomic_store(&st.written, w + n);
+    if (getenv("WISPS_AUDIO_LEVELS")) {          // peak level of what the client renders, about once a second
+        static float peak; static uint64_t since;
+        for (uint32_t i = 0; i < n * st.channels && !(flags & 2); i++) {
+            float v = st.staging[i] < 0 ? -st.staging[i] : st.staging[i];
+            if (v > peak) peak = v;
+        }
+        if ((since += n) >= RATE) { fprintf(stderr, "[wasapi] peak %.3f\n", peak); peak = 0; since = 0; }
+    }
     st.staged = 0;
     return S_OK;
 }
