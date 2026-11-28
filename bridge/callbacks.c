@@ -51,9 +51,18 @@ static int icall_count;
 typedef struct { const char *name; void *mac; void *thunk; } icall_entry;
 static icall_entry *icalls;
 
+typedef struct { const char *name; void *thunk; void **target; } typed_icall;
+extern const typed_icall typed_icalls[];      // typed_icalls.c: float/double-exact thunks
+void moon_register_icalls(void (WINAPI *add)(const char *, void *));
+void *moon_wrap_icall(const char *name, void *mac_fn);
+
 BRIDGE_EXPORT void il2cpp_add_internal_call(const char *name, Il2CppMethodPointer method) {
     static void (WINAPI *fp)(const char *, void *);
-    if (!fp) fp = bridge_resolve("il2cpp_add_internal_call");
+    if (!fp) {
+        fp = bridge_resolve("il2cpp_add_internal_call");
+        bridge_enter();
+        moon_register_icalls(fp);              // Moon Studios' engine API (moon_icalls.c)
+    }
     bridge_enter();
     if (icall_count >= icall_thunk_count) { fprintf(stderr, "[bridge] out of icall thunks\n"); quiet_exit(); }
     for (int k = 0; icall_overrides[k].name; k++)
@@ -65,8 +74,13 @@ BRIDGE_EXPORT void il2cpp_add_internal_call(const char *name, Il2CppMethodPointe
     int i = icall_count++;
     icall_targets[i] = (void *)method;
     if (!icalls) icalls = calloc((size_t)icall_thunk_count, sizeof *icalls);
-    icalls[i] = (icall_entry){strdup(name), (void *)method, icall_thunks[i]};
-    fp(icalls[i].name, icall_thunks[i]);
+    void *thunk = icall_thunks[i];
+    for (int k = 0; typed_icalls[k].name; k++)          // float/double arguments: exact thunk
+        if (!strcmp(name, typed_icalls[k].name)) { *typed_icalls[k].target = (void *)method; thunk = typed_icalls[k].thunk; break; }
+    void *wrapped = moon_wrap_icall(name, (void *)method);
+    if (wrapped) thunk = wrapped;
+    icalls[i] = (icall_entry){strdup(name), (void *)method, thunk};
+    fp(icalls[i].name, thunk);
     static FILE *log; static int checked;
     if (!checked) { checked = 1; const char *p = getenv("WISPS_ICALL_LOG"); if (p) log = fopen(p, "w"); }
     if (log) { fprintf(log, "%s\n", name); fflush(log); }
@@ -80,6 +94,12 @@ BRIDGE_EXPORT Il2CppMethodPointer il2cpp_resolve_icall(const char *name) {
     return NULL;
 }
 int bridge_icall_count(void) { return icall_count; }
+// The Mac (SysV) function the player registered under `name`, or NULL.
+void *bridge_mac_icall(const char *name) {
+    for (int i = 0; i < icall_count; i++)
+        if (!strcmp(icalls[i].name, name)) return icalls[i].mac;
+    return NULL;
+}
 
 // ---- logging and plugin lookup ------------------------------------------------------
 static Il2CppLogCallback mac_log;

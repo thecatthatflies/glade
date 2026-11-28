@@ -169,6 +169,41 @@ WINAPI BOOL s_WriteConsoleW(void *h, const WCHAR *s, DWORD n, DWORD *put, void *
 WINAPI BOOL s_ReadConsoleW(void *h, WCHAR *buf, DWORD n, DWORD *got, void *c) { (void)h; (void)buf; (void)n; (void)c; if (got) *got = 0; return TRUE; }
 WINAPI BOOL s_CreatePipe(void **rd, void **wr, void *sa, DWORD size) { (void)rd; (void)wr; (void)sa; (void)size; shims_set_last_error(50); return FALSE; }
 WINAPI BOOL s_GetOverlappedResult(void *h, uint8_t *ov, DWORD *n, BOOL wait) { (void)h; (void)wait; *n = (DWORD)*(uint64_t *)(ov + 8); return TRUE; }
+// The game P/Invokes user32!GetActiveWindow (window handle for its own display code). There is
+// no Win32 window; hand back a stable fake HWND so callers treat the game window as present.
+WINAPI void *s_GetActiveWindow(void) { return (void *)(uintptr_t)0x10010; }
+
+// Window styles the game reads/writes when switching windowed/fullscreen. The real window is
+// the Mac player's; these only keep the game's own bookkeeping consistent.
+static int64_t win_style = 0x10CF0000, win_exstyle = 0x100;     // WS_OVERLAPPEDWINDOW|WS_VISIBLE
+WINAPI int64_t s_GetWindowLong(void *wnd, int index) {
+    (void)wnd;
+    return index == -16 ? win_style : index == -20 ? win_exstyle : 0;
+}
+WINAPI int64_t s_SetWindowLong(void *wnd, int index, int64_t v) {
+    (void)wnd;
+    int64_t old = s_GetWindowLong(wnd, index);
+    if (index == -16) win_style = v; else if (index == -20) win_exstyle = v;
+    return old;
+}
+WINAPI int s_GetWindowRect(void *wnd, int32_t *r) {
+    (void)wnd;
+    r[0] = 0; r[1] = 0; r[2] = 1920; r[3] = 1080;               // TODO: the player window's real frame
+    return 1;
+}
+WINAPI int s_SetWindowPos(void *w, void *after, int x, int y, int cx, int cy, unsigned flags) {
+    (void)w; (void)after; (void)x; (void)y; (void)cx; (void)cy; (void)flags; return 1;
+}
+WINAPI int s_ShowWindow(void *w, int cmd) { (void)w; (void)cmd; return 1; }
+WINAPI int s_ShowCursor(int show) { static int count = 0; count += show ? 1 : -1; return count; }
+
+// XInput (Xbox controllers on PC). TODO: back with macOS GameController.framework. Until then
+// no controller is connected.
+#define ERROR_DEVICE_NOT_CONNECTED 1167
+WINAPI DWORD s_XInputGetState(DWORD i, void *state) { (void)i; (void)state; return ERROR_DEVICE_NOT_CONNECTED; }
+WINAPI DWORD s_XInputSetState(DWORD i, void *vib) { (void)i; (void)vib; return ERROR_DEVICE_NOT_CONNECTED; }
+WINAPI DWORD s_XInputGetCapabilities(DWORD i, DWORD f, void *caps) { (void)i; (void)f; (void)caps; return ERROR_DEVICE_NOT_CONNECTED; }
+
 WINAPI int s_MessageBoxA(void *wnd, const char *text, const char *caption, unsigned type) {
     (void)wnd; (void)type; fprintf(stderr, "[MessageBox] %s: %s\n", caption ? caption : "", text ? text : ""); return 1;
 }

@@ -236,7 +236,7 @@ static WINAPI void *s_LoadLibraryExW(const WCHAR *name, void *file, DWORD flags)
     // Windows system DLLs (kernel32, api-ms-win-core-*): our shims stand in for all of them,
     // so hand back one fake module handle; GetProcAddress on it searches the shim table.
     static const char *ours[] = {"kernel32", "kernelbase", "api-ms-win-", "ntdll", "ole32", "oleaut32", "advapi32",
-                                 "shell32", "user32", "ws2_32", "iphlpapi", NULL};
+                                 "shell32", "user32", "ws2_32", "iphlpapi", "xinput", NULL};
     int is_ours = 0;
     for (int i = 0; ours[i]; i++) if (!strncasecmp(n, ours[i], strlen(ours[i]))) is_ours = 1;
     if (is_ours)
@@ -407,6 +407,16 @@ extern WINAPI void s_ReadConsoleW(void);
 extern WINAPI void s_CreatePipe(void);
 extern WINAPI void s_GetOverlappedResult(void);
 extern WINAPI void s_MessageBoxA(void);
+extern WINAPI void s_GetActiveWindow(void);
+extern WINAPI void s_GetWindowLong(void);
+extern WINAPI void s_SetWindowLong(void);
+extern WINAPI void s_GetWindowRect(void);
+extern WINAPI void s_SetWindowPos(void);
+extern WINAPI void s_ShowWindow(void);
+extern WINAPI void s_ShowCursor(void);
+extern WINAPI void s_XInputGetState(void);
+extern WINAPI void s_XInputSetState(void);
+extern WINAPI void s_XInputGetCapabilities(void);
 extern WINAPI void s_CoInitializeEx(void);
 extern WINAPI void s_CoUninitialize(void);
 extern WINAPI void s_CoTaskMemAlloc(void);
@@ -473,7 +483,16 @@ const pe_shim win32_shims[] = {
     K(InitializeConditionVariable), K(WakeConditionVariable), K(WakeAllConditionVariable), K(SleepConditionVariableCS),
     K(Sleep), K(SleepEx), K(SwitchToThread),
     K(CreateFileW), K(ReadFile), K(WriteFile), K(GetFileSizeEx), K(SetFilePointerEx), K(SetFilePointer), K(SetEndOfFile), K(FlushFileBuffers), K(GetFileAttributesExW), K(SetFileAttributesW), K(GetFileInformationByHandleEx), K(DeleteFileW), K(CreateDirectoryW), K(RemoveDirectoryW), K(MoveFileExW), K(CopyFileW), K(FindFirstFileExW), K(FindNextFileW), K(FindClose), K(GetCurrentDirectoryW), K(GetTempPathW), K(GetLongPathNameW), K(CreateFileMappingW), K(MapViewOfFile), K(UnmapViewOfFile), K(VirtualAlloc), K(VirtualFree), K(VirtualQuery), K(CreateThread), K(ResumeThread), K(SuspendThread), K(GetExitCodeThread), K(GetThreadPriority), K(SetThreadPriority), K(QueueUserAPC), K(GetThreadContext), K(GetUserDefaultLCID), K(GetThreadLocale), K(IsValidLocale), K(GetLocaleInfoW), K(EnumSystemLocalesW), K(CompareStringW), K(LCMapStringW), K(GetStringTypeW), K(GetTimeZoneInformation), K(GetDynamicTimeZoneInformation), K(GetVersionExW), K(GetComputerNameW), K(GetEnvironmentVariableW), K(SetEnvironmentVariableW), K(ExitProcess), K(TerminateProcess), K(GetExitCodeProcess), K(GetSystemTimes), K(K32GetProcessImageFileNameW), K(FormatMessageW), K(GetConsoleMode), K(GetConsoleCP), K(WriteConsoleW), K(ReadConsoleW), K(CreatePipe), K(GetOverlappedResult),
-    S("USER32.dll", MessageBoxA),
+    S("USER32.dll", MessageBoxA), S("USER32.dll", GetActiveWindow),
+    {"USER32.dll", "GetForegroundWindow", (void *)s_GetActiveWindow},
+    {"USER32.dll", "GetWindowLong", (void *)s_GetWindowLong}, {"USER32.dll", "GetWindowLongW", (void *)s_GetWindowLong},
+    {"USER32.dll", "GetWindowLongA", (void *)s_GetWindowLong}, {"USER32.dll", "GetWindowLongPtrW", (void *)s_GetWindowLong},
+    {"USER32.dll", "GetWindowLongPtrA", (void *)s_GetWindowLong},
+    {"USER32.dll", "SetWindowLong", (void *)s_SetWindowLong}, {"USER32.dll", "SetWindowLongW", (void *)s_SetWindowLong},
+    {"USER32.dll", "SetWindowLongA", (void *)s_SetWindowLong}, {"USER32.dll", "SetWindowLongPtrW", (void *)s_SetWindowLong},
+    {"USER32.dll", "SetWindowLongPtrA", (void *)s_SetWindowLong},
+    S("USER32.dll", GetWindowRect), S("USER32.dll", SetWindowPos), S("USER32.dll", ShowWindow), S("USER32.dll", ShowCursor),
+    S("XINPUT1_4.dll", XInputGetState), S("XINPUT1_4.dll", XInputSetState), S("XINPUT1_4.dll", XInputGetCapabilities),
     S("ole32.dll", CoInitializeEx), S("ole32.dll", CoUninitialize), S("ole32.dll", CoTaskMemAlloc), S("ole32.dll", CoTaskMemFree), S("ole32.dll", CoGetContextToken), S("ole32.dll", CoCreateFreeThreadedMarshaler),
     S("ADVAPI32.dll", CryptAcquireContextW), S("ADVAPI32.dll", CryptGenRandom), S("ADVAPI32.dll", CryptReleaseContext), S("ADVAPI32.dll", GetUserNameW),
     S("SHELL32.dll", SHGetFolderPathW), S("SHELL32.dll", SHGetKnownFolderPath),

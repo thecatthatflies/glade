@@ -1,0 +1,694 @@
+// Moon Studios' extra engine API, for the stock Mac Unity 2018.4 player.
+//
+// Wisps' scripts call ~215 internal calls (icalls) that only exist in Moon's modified Unity
+// (list: build/missing_icalls.txt, signatures from Il2CppDumper's dump.cs). They are registered
+// here directly with the DLL's il2cpp_add_internal_call, as Windows-convention functions.
+//
+//  - Aliases / compositions of stock engine icalls (looked up by name in what the Mac player
+//    registered): Component.gameObjectNative, batched Transform/Rigidbody/Collider/Joint calls,
+//    Material and CommandBuffer variants, AnimationCurve.CopyFrom, Object.BatchDestroy...
+//  - Moon object state kept in a side table keyed by the native object (moonFlags, moonReady,
+//    moonHidden 1-3, moonOffsetZ, cullingCategoryMask, customBounds, disableSimulation,
+//    Animator optimization toggles). moonHidden is applied by switching the renderer off while
+//    remembering what the game set through Renderer.enabled (which is wrapped too).
+//  - Global toggles (loading/memory/graphics-device/particle knobs, many Xbox/Switch-only) are
+//    stored and returned; memory statistics come from the IL2CPP GC or plausible constants.
+//  - Not yet implemented for real: AnimationVerletPlayable and SnakeAnimator (Moon's native
+//    verlet physics for tails/tentacles/hair): accepted and ignored.
+#include <math.h>
+#include <os/lock.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "bridge.h"
+#include "../loader/quiet_exit.h"
+
+void *bridge_mac_icall(const char *name);   // callbacks.c: what the Mac player registered
+
+typedef uint8_t u8;
+typedef struct { float x, y, z; } V3;
+typedef struct { float x, y, z, w; } Q4;
+typedef struct { void *klass, *monitor, *bounds; uintptr_t length; uint8_t data[]; } Arr;   // Il2CppArray
+
+#define ARRN(a) ((a) ? (int)((Arr *)(a))->length : 0)
+#define AREL(a, T, i) (((T *)((Arr *)(a))->data)[i])
+
+// Mac engine icall by name, cached at the call site (SysV function pointer of type T).
+#define MAC(var, T, name)                                                                     \
+    static __typeof__((T)0) var;                                                                \
+    if (!var) {                                                                                 \
+        var = (T)bridge_mac_icall("UnityEngine." name);                                       \
+        if (!var) { fprintf(stderr, "[moon] engine icall %s missing\n", name); quiet_exit(); }      \
+    }
+
+// IL2CPP API in the DLL (Windows convention).
+#define DLL(var, T, name) static __typeof__((T)0) var; if (!var) var = (T)bridge_resolve(name)
+
+// ---- per-object state ----------------------------------------------------------------------
+enum {
+    B_MOON_READY = 1u << 0, B_HIDDEN1 = 1u << 1, B_HIDDEN2 = 1u << 2, B_HIDDEN3 = 1u << 3,
+    B_EN_KNOWN = 1u << 4, B_USER_EN = 1u << 5, B_DISABLE_SIM = 1u << 6, B_HAS_BOUNDS = 1u << 7,
+    B_CLIP_CACHE = 1u << 8, B_FILTER_JOINTS = 1u << 9, B_OPT_ANIM = 1u << 10, B_OPT_3D = 1u << 11,
+    B_ROOT_ONLY = 1u << 12,
+};
+#define B_HIDDEN (B_HIDDEN1 | B_HIDDEN2 | B_HIDDEN3)
+
+typedef struct {
+    uint64_t key;
+    uint32_t bits, moon_flags, culling_mask;
+    int32_t no_culling_mask;
+    float offset_z, bounds[6];
+} props;
+
+static props *tab;
+static size_t cap, used;
+static os_unfair_lock tab_lock = OS_UNFAIR_LOCK_INIT;
+
+// Native object behind a UnityEngine.Object (m_CachedPtr, the first field after the header).
+static uint64_t key_of(void *obj) {
+    uint64_t native = obj ? *(uint64_t *)((uint8_t *)obj + 16) : 0;
+    return native ? native : (uint64_t)obj;
+}
+
+static props *slot(uint64_t k) {
+    size_t i = (k * 0x9E3779B97F4A7C15ull) >> 20;
+    for (;; i++) {
+        props *p = &tab[i & (cap - 1)];
+        if (p->key == k || !p->key) return p;
+    }
+}
+
+// Find (create=0) or create the state for an object. Returned pointer is valid until the next
+// create; callers copy what they need while holding no other locks.
+static props *state(void *obj, int create) {
+    uint64_t k = key_of(obj);
+    if (!k) return NULL;
+    os_unfair_lock_lock(&tab_lock);
+    if (create && (used + 1) * 2 > cap) {
+        props *old = tab; size_t oc = cap;
+        cap = cap ? cap * 2 : 4096;
+        tab = calloc(cap, sizeof *tab);
+        for (size_t i = 0; i < oc; i++) if (old[i].key) *slot(old[i].key) = old[i];
+        free(old);
+    }
+    props *p = tab ? slot(k) : NULL;
+    if (p && !p->key) {
+        if (create) { p->key = k; used++; } else p = NULL;
+    }
+    os_unfair_lock_unlock(&tab_lock);
+    return p;
+}
+
+static uint32_t get_bits(void *o, uint32_t mask) { props *p = state(o, 0); return p ? p->bits & mask : 0; }
+static void set_bit(void *o, uint32_t mask, int on) {
+    props *p = state(o, 1);
+    if (p) p->bits = on ? p->bits | mask : p->bits & ~mask;
+}
+
+// ---- engine helpers --------------------------------------------------------------------------
+typedef void *(*fn_pp)(void *);
+typedef void *(*fn_ppp)(void *, void *);
+typedef int (*fn_ip)(void *);
+typedef void *(*fn_ppi)(void *, int);
+
+static void *go_transform(void *go) { MAC(f, fn_pp, "GameObject::get_transform"); return f(go); }
+static void *comp_go(void *c) { MAC(f, fn_pp, "Component::get_gameObject"); return f(c); }
+static void *go_component(void *go, void *type) { MAC(f, fn_ppp, "GameObject::GetComponent"); return go ? f(go, type) : NULL; }
+
+static void for_each_go(void *go, void (*fn)(void *go, void *ud), void *ud) {
+    if (!go) return;
+    fn(go, ud);
+    MAC(child_count, fn_ip, "Transform::get_childCount");
+    MAC(get_child, fn_ppi, "Transform::GetChild");
+    void *t = go_transform(go);
+    int n = t ? child_count(t) : 0;
+    for (int i = 0; i < n; i++) for_each_go(comp_go(get_child(t, i)), fn, ud);
+}
+
+// System.Type object for a UnityEngine class.
+static void *type_object(const char *assembly, const char *ns, const char *name) {
+    DLL(domain_get, void *(WINAPI *)(void), "il2cpp_domain_get");
+    DLL(asm_open, void *(WINAPI *)(void *, const char *), "il2cpp_domain_assembly_open");
+    DLL(asm_image, void *(WINAPI *)(void *), "il2cpp_assembly_get_image");
+    DLL(class_from_name, void *(WINAPI *)(void *, const char *, const char *), "il2cpp_class_from_name");
+    DLL(class_type, void *(WINAPI *)(void *), "il2cpp_class_get_type");
+    DLL(type_object_, void *(WINAPI *)(void *), "il2cpp_type_get_object");
+    void *a = asm_open(domain_get(), assembly);
+    void *k = a ? class_from_name(asm_image(a), ns, name) : NULL;
+    if (!k) { fprintf(stderr, "[moon] class %s.%s not found\n", ns, name); return NULL; }
+    return type_object_(class_type(k));
+}
+static void *renderer_type(void) {
+    static void *t;
+    if (!t) t = type_object("UnityEngine.CoreModule", "UnityEngine", "Renderer");
+    return t;
+}
+
+static void *managed_string(const char *s) {
+    DLL(string_new, void *(WINAPI *)(const char *), "il2cpp_string_new");
+    return string_new(s);
+}
+
+// ---- Renderer visibility: moonHidden on top of Renderer.enabled ----------------------------
+static void (*real_ren_set_enabled)(void *, u8);
+static u8 (*real_ren_get_enabled)(void *);
+
+static void apply_hidden(void *r) {
+    props *p = state(r, 1);
+    if (!p) return;
+    if (!(p->bits & B_EN_KNOWN)) {
+        if (real_ren_get_enabled(r)) p->bits |= B_USER_EN;
+        p->bits |= B_EN_KNOWN;
+    }
+    real_ren_set_enabled(r, (p->bits & B_USER_EN) && !(p->bits & B_HIDDEN));
+}
+static WINAPI void ov_ren_set_enabled(void *r, u8 v) {
+    props *p = state(r, 0);
+    if (!p) { real_ren_set_enabled(r, v); return; }
+    p->bits = (p->bits | B_EN_KNOWN) & ~(uint32_t)B_USER_EN;
+    if (v) p->bits |= B_USER_EN;
+    real_ren_set_enabled(r, v && !(p->bits & B_HIDDEN));
+}
+static WINAPI u8 ov_ren_get_enabled(void *r) {
+    props *p = state(r, 0);
+    if (p && (p->bits & B_EN_KNOWN)) return (p->bits & B_USER_EN) != 0;
+    return real_ren_get_enabled(r);
+}
+static void set_hidden(void *r, uint32_t which, u8 v) { set_bit(r, which, v); apply_hidden(r); }
+static WINAPI u8 ren_get_hidden1(void *r) { return get_bits(r, B_HIDDEN1) != 0; }
+static WINAPI u8 ren_get_hidden2(void *r) { return get_bits(r, B_HIDDEN2) != 0; }
+static WINAPI u8 ren_get_hidden3(void *r) { return get_bits(r, B_HIDDEN3) != 0; }
+static WINAPI void ren_set_hidden1(void *r, u8 v) { set_hidden(r, B_HIDDEN1, v); }
+static WINAPI void ren_set_hidden2(void *r, u8 v) { set_hidden(r, B_HIDDEN2, v); }
+static WINAPI void ren_set_hidden3(void *r, u8 v) { set_hidden(r, B_HIDDEN3, v); }
+
+struct hide_ud { uint32_t which; u8 v; };
+static void hide_go(void *go, void *ud_) {
+    struct hide_ud *ud = ud_;
+    void *r = go_component(go, renderer_type());
+    if (r) set_hidden(r, ud->which, ud->v);
+}
+static void hide_hierarchy(void *go, uint32_t which, u8 v) { struct hide_ud ud = {which, v}; for_each_go(go, hide_go, &ud); }
+static WINAPI void go_hide1(void *go, u8 v) { hide_hierarchy(go, B_HIDDEN1, v); }
+static WINAPI void go_hide2(void *go, u8 v) { hide_hierarchy(go, B_HIDDEN2, v); }
+static WINAPI void go_hide3(void *go, u8 v) { hide_hierarchy(go, B_HIDDEN3, v); }
+
+static WINAPI float ren_get_offset_z(void *r) { props *p = state(r, 0); return p ? p->offset_z : 0; }
+static WINAPI void ren_set_offset_z(void *r, float v) { props *p = state(r, 1); if (p) p->offset_z = v; }
+static WINAPI uint32_t ren_get_cull(void *r) { props *p = state(r, 0); return p ? p->culling_mask : 0; }
+static WINAPI void ren_set_cull(void *r, uint32_t v) { props *p = state(r, 1); if (p) p->culling_mask = v; }
+static WINAPI void ren_get_bounds(void *r, float *out) {
+    props *p = state(r, 0);
+    if (p && (p->bits & B_HAS_BOUNDS)) memcpy(out, p->bounds, 24); else memset(out, 0, 24);
+}
+static WINAPI void ren_set_bounds(void *r, const float *b) {
+    props *p = state(r, 1);
+    if (p) { memcpy(p->bounds, b, 24); p->bits |= B_HAS_BOUNDS; }
+}
+
+// ---- GameObject / Behaviour / Component ------------------------------------------------------
+static WINAPI uint32_t go_get_flags(void *go) { props *p = state(go, 0); return p ? p->moon_flags : 0; }
+static WINAPI void go_set_flags(void *go, uint32_t v) { props *p = state(go, 1); if (p) p->moon_flags = v; }
+static void add_flag(void *go, void *f) { props *p = state(go, 1); if (p) p->moon_flags |= (uint32_t)(uintptr_t)f; }
+static void del_flag(void *go, void *f) { props *p = state(go, 1); if (p) p->moon_flags &= ~(uint32_t)(uintptr_t)f; }
+static WINAPI void go_add_flag_h(void *go, uint32_t f) { for_each_go(go, add_flag, (void *)(uintptr_t)f); }
+static WINAPI void go_del_flag_h(void *go, uint32_t f) { for_each_go(go, del_flag, (void *)(uintptr_t)f); }
+static WINAPI u8 obj_get_ready(void *o) { return get_bits(o, B_MOON_READY) != 0; }
+static WINAPI void obj_set_ready(void *o, u8 v) { set_bit(o, B_MOON_READY, v); }
+static void ready_on(void *go, void *v) { set_bit(go, B_MOON_READY, v != NULL); }
+static WINAPI void go_ready_h(void *go, u8 v) { for_each_go(go, ready_on, v ? (void *)1 : NULL); }
+static WINAPI void go_disable_sim(void *go, u8 v) { set_bit(go, B_DISABLE_SIM, v); }
+static void sim_on(void *go, void *v) { set_bit(go, B_DISABLE_SIM, v != NULL); }
+static WINAPI void go_disable_sim_h(void *go, u8 v) { for_each_go(go, sim_on, v ? (void *)1 : NULL); }
+
+static WINAPI void *comp_go_native(void *c) { return comp_go(c); }
+static WINAPI void *comp_transform_native(void *c) { MAC(f, fn_pp, "Component::get_transform"); return f(c); }
+static WINAPI u8 go_has_component(void *go, void *type) { return go_component(go, type) != NULL; }
+static WINAPI u8 comp_has_component(void *c, void *type) { return go_component(comp_go(c), type) != NULL; }
+static WINAPI void *go_try_get_component(void *go, void *type) { return go_component(go, type); }
+static WINAPI void go_try_get_fast(void *go, void *type, void *out_end) {
+    MAC(f, void (*)(void *, void *, void *), "GameObject::GetComponentFastPath");
+    f(go, type, out_end);
+}
+
+// ---- batched Transform / Rigidbody / Collider / Joint ----------------------------------------
+typedef void (*fn_pv)(void *, void *);
+static void tr_get(void *t, V3 *p, Q4 *r, V3 *s) {
+    MAC(gp, fn_pv, "Transform::get_position_Injected");
+    MAC(gr, fn_pv, "Transform::get_rotation_Injected");
+    MAC(gs, fn_pv, "Transform::get_localScale_Injected");
+    if (p) gp(t, p);
+    if (r) gr(t, r);
+    if (s) gs(t, s);
+}
+static void tr_set(void *t, V3 *p, Q4 *r, V3 *s) {
+    MAC(sp, fn_pv, "Transform::set_position_Injected");
+    MAC(sr, fn_pv, "Transform::set_rotation_Injected");
+    MAC(ss, fn_pv, "Transform::set_localScale_Injected");
+    if (p) sp(t, p);
+    if (r) sr(t, r);
+    if (s) ss(t, s);
+}
+static void tr_batch(void *ts, int n, void *pos, void *rot, void *scl, int set) {
+    if (n < 0 || n > ARRN(ts)) n = ARRN(ts);
+    for (int i = 0; i < n; i++) {
+        void *t = AREL(ts, void *, i);
+        if (!t) continue;
+        V3 *p = i < ARRN(pos) ? &AREL(pos, V3, i) : NULL;
+        Q4 *r = i < ARRN(rot) ? &AREL(rot, Q4, i) : NULL;
+        V3 *s = i < ARRN(scl) ? &AREL(scl, V3, i) : NULL;
+        if (set) tr_set(t, p, r, s); else tr_get(t, p, r, s);
+    }
+}
+static WINAPI void tr_batch_get(void *ts, void *p, void *r, void *s) { tr_batch(ts, -1, p, r, s, 0); }
+static WINAPI void tr_batch_set(void *ts, void *p, void *r, void *s) { tr_batch(ts, -1, p, r, s, 1); }
+static WINAPI void tr_batch_get_n(void *ts, int n, void *p, void *r, void *s) { tr_batch(ts, n, p, r, s, 0); }
+static WINAPI void tr_batch_set_n(void *ts, int n, void *p, void *r, void *s) { tr_batch(ts, n, p, r, s, 1); }
+
+typedef void (*fn_pvi)(void *, void *, int);
+static void rb_range(void *rbs, int *start, int *count) {
+    int n = ARRN(rbs);
+    if (*start < 0) *start = 0;
+    if (*start + *count > n) *count = n - *start;
+}
+static WINAPI void rb_add_force(void *rbs, int start, int count, void *force, int mode) {
+    MAC(af, fn_pvi, "Rigidbody::AddForce_Injected");
+    rb_range(rbs, &start, &count);
+    for (int i = start; i < start + count; i++)
+        if (AREL(rbs, void *, i) && i < ARRN(force)) af(AREL(rbs, void *, i), &AREL(force, V3, i), mode);
+}
+static WINAPI void rb_add_force_torque(void *rbs, int start, int count, void *force, void *torque, int fm, int tm) {
+    MAC(af, fn_pvi, "Rigidbody::AddForce_Injected");
+    MAC(at, fn_pvi, "Rigidbody::AddTorque_Injected");
+    rb_range(rbs, &start, &count);
+    for (int i = start; i < start + count; i++) {
+        void *rb = AREL(rbs, void *, i);
+        if (!rb) continue;
+        if (i < ARRN(force)) af(rb, &AREL(force, V3, i), fm);
+        if (i < ARRN(torque)) at(rb, &AREL(torque, V3, i), tm);
+    }
+}
+static WINAPI void rb_set_velocity(void *rbs, int start, int count, void *vel) {
+    MAC(sv, fn_pv, "Rigidbody::set_velocity_Injected");
+    rb_range(rbs, &start, &count);
+    for (int i = start; i < start + count; i++)
+        if (AREL(rbs, void *, i) && i < ARRN(vel)) sv(AREL(rbs, void *, i), &AREL(vel, V3, i));
+}
+static WINAPI void rb_get_props(void *rbs, int start, int count, void *pos, void *rot, void *vel, void *ang, void *ez) {
+    MAC(gp, fn_pv, "Rigidbody::get_position_Injected");
+    MAC(gr, fn_pv, "Rigidbody::get_rotation_Injected");
+    MAC(gv, fn_pv, "Rigidbody::get_velocity_Injected");
+    MAC(ga, fn_pv, "Rigidbody::get_angularVelocity_Injected");
+    rb_range(rbs, &start, &count);
+    for (int i = start; i < start + count; i++) {
+        void *rb = AREL(rbs, void *, i);
+        if (!rb) continue;
+        if (i < ARRN(pos)) gp(rb, &AREL(pos, V3, i));
+        Q4 q;
+        gr(rb, &q);
+        if (i < ARRN(rot)) AREL(rot, Q4, i) = q;
+        if (i < ARRN(vel)) gv(rb, &AREL(vel, V3, i));
+        if (i < ARRN(ang)) ga(rb, &AREL(ang, V3, i));
+        if (i < ARRN(ez)) {                                      // Quaternion.eulerAngles.z, 0..360
+            float z = atan2f(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)) * (180.0f / (float)M_PI);
+            AREL(ez, float, i) = z < 0 ? z + 360 : z;
+        }
+    }
+}
+static WINAPI u8 rb_get_disable_sim(void *rb) { return get_bits(rb, B_DISABLE_SIM) != 0; }
+static WINAPI void rb_set_disable_sim(void *rb, u8 v) { set_bit(rb, B_DISABLE_SIM, v); }
+
+typedef void (*fn_pf)(void *, float);
+static WINAPI void capsule_set_rh(void *c, float r, float h) {
+    MAC(sr, fn_pf, "CapsuleCollider::set_radius");
+    MAC(sh, fn_pf, "CapsuleCollider::set_height");
+    sr(c, r);
+    sh(c, h);
+}
+static WINAPI void capsule_batch(void *caps, int count, void *r, void *h) {
+    if (count > ARRN(caps)) count = ARRN(caps);
+    for (int i = 0; i < count; i++)
+        if (AREL(caps, void *, i) && i < ARRN(r) && i < ARRN(h)) capsule_set_rh(AREL(caps, void *, i), AREL(r, float, i), AREL(h, float, i));
+}
+static WINAPI void collider_fast_resize(void *c, u8 v) { (void)c; (void)v; }
+static WINAPI void joint_tentacle_anchors(void *joints, void *anchors) {
+    MAC(sa, fn_pv, "Joint::set_connectedAnchor_Injected");
+    int n = ARRN(joints) < ARRN(anchors) ? ARRN(joints) : ARRN(anchors);
+    for (int i = 0; i < n; i++) if (AREL(joints, void *, i)) sa(AREL(joints, void *, i), &AREL(anchors, V3, i));
+}
+
+static V3 qrot(Q4 q, V3 v) {
+    V3 u = {q.x, q.y, q.z};
+    V3 t = {2 * (u.y * v.z - u.z * v.y), 2 * (u.z * v.x - u.x * v.z), 2 * (u.x * v.y - u.y * v.x)};
+    return (V3){v.x + q.w * t.x + (u.y * t.z - u.z * t.y), v.y + q.w * t.y + (u.z * t.x - u.x * t.z),
+                v.z + q.w * t.z + (u.x * t.y - u.y * t.x)};
+}
+static WINAPI void ta_set_pos_rot(void *ta, V3 *p, Q4 *r) {
+    MAC(sp, fn_pv, "Jobs.TransformAccess::SetPosition");
+    MAC(sr, fn_pv, "Jobs.TransformAccess::SetRotation");
+    sp(ta, p);
+    sr(ta, r);
+}
+static WINAPI void ta_transform_point(void *ta, V3 *pt, V3 *out) {
+    MAC(gp, fn_pv, "Jobs.TransformAccess::GetPosition");
+    MAC(gr, fn_pv, "Jobs.TransformAccess::GetRotation");
+    MAC(gs, fn_pv, "Jobs.TransformAccess::GetLocalScale");
+    V3 p, s; Q4 q;
+    gp(ta, &p); gr(ta, &q); gs(ta, &s);                          // (parent scale assumed 1)
+    V3 v = qrot(q, (V3){pt->x * s.x, pt->y * s.y, pt->z * s.z});
+    *out = (V3){p.x + v.x, p.y + v.y, p.z + v.z};
+}
+
+// Frustum culling of many AABBs: planes (normal, distance), bounds (center, extents) -> bool.
+static WINAPI void test_planes_aabb_batched(void *planes, const float *bounds, int count, u8 *inside) {
+    int np = ARRN(planes);
+    for (int b = 0; b < count; b++) {
+        const float *c = bounds + 6 * b, *e = c + 3;
+        u8 in = 1;
+        for (int i = 0; i < np && in; i++) {
+            const float *pl = &AREL(planes, float, 4 * i);
+            float d = pl[0] * c[0] + pl[1] * c[1] + pl[2] * c[2] + pl[3];
+            float r = fabsf(pl[0]) * e[0] + fabsf(pl[1]) * e[1] + fabsf(pl[2]) * e[2];
+            if (d + r < 0) in = 0;
+        }
+        inside[b] = in;
+    }
+}
+
+// ---- Material / CommandBuffer / Shader / AnimationCurve / Object ------------------------------
+static WINAPI void mat_set_alpha(void *m, int name, float a) {
+    MAC(gc, void (*)(void *, int, float *), "Material::GetColorImpl_Injected");
+    MAC(sc, void (*)(void *, int, float *), "Material::SetColorImpl_Injected");
+    float c[4];
+    gc(m, name, c);
+    c[3] = a;
+    sc(m, name, c);
+}
+static WINAPI void mat_set_int(void *m, int name, int v) { MAC(sf, void (*)(void *, int, float), "Material::SetFloatImpl"); sf(m, name, (float)v); }
+static WINAPI void mat_set_vec_array_ex(void *m, int name, void *values, int count, int max) {
+    (void)max;
+    MAC(sv, void (*)(void *, int, void *, int), "Material::SetVectorArrayImpl");
+    sv(m, name, values, count);
+}
+static WINAPI void cb_set_global_vec_array_ex(void *cb, int name, int count, void *values) {
+    (void)count;
+    MAC(sv, void (*)(void *, int, void *), "Rendering.CommandBuffer::SetGlobalVectorArray");
+    sv(cb, name, values);
+}
+static WINAPI int shader_keyword_to_id(void *s) { MAC(f, int (*)(void *), "Shader::PropertyToID"); return f(s); }
+static WINAPI void graph_evaluate_animation(void *graph, float dt) {
+    MAC(f, void (*)(void *, float), "Playables.PlayableGraph::Evaluate_Injected");
+    f(graph, dt);
+}
+static WINAPI void curve_copy_from(void *dst, void *src) {
+    MAC(gk, fn_pp, "AnimationCurve::GetKeys");
+    MAC(sk, fn_pv, "AnimationCurve::SetKeys");
+    MAC(gpre, fn_ip, "AnimationCurve::get_preWrapMode");
+    MAC(spre, void (*)(void *, int), "AnimationCurve::set_preWrapMode");
+    MAC(gpost, fn_ip, "AnimationCurve::get_postWrapMode");
+    MAC(spost, void (*)(void *, int), "AnimationCurve::set_postWrapMode");
+    if (!src || !dst) return;
+    sk(dst, gk(src));
+    spre(dst, gpre(src));
+    spost(dst, gpost(src));
+}
+static WINAPI void obj_batch_destroy(void *ids) {
+    MAC(find, void *(*)(int), "Object::FindObjectFromInstanceID");
+    MAC(destroy, void (*)(void *, float), "Object::Destroy");
+    for (int i = 0; i < ARRN(ids); i++) {
+        void *o = find(AREL(ids, int32_t, i));
+        if (o) destroy(o, 0.0f);
+    }
+}
+static WINAPI void res_unload_unused_immediate(u8 managed) {
+    (void)managed;
+    MAC(f, void *(*)(void), "Resources::UnloadUnusedAssets");
+    f();
+}
+
+// ---- Animator per-object toggles -----------------------------------------------------------
+#define OBJ_TOGGLE(name, bit)                                                          \
+    static WINAPI u8 get_##name(void *o) { return get_bits(o, bit) != 0; }            \
+    static WINAPI void set_##name(void *o, u8 v) { set_bit(o, bit, v); }
+OBJ_TOGGLE(clip_cache, B_CLIP_CACHE)
+OBJ_TOGGLE(filter_joints, B_FILTER_JOINTS)
+OBJ_TOGGLE(opt_anim, B_OPT_ANIM)
+OBJ_TOGGLE(opt_3d, B_OPT_3D)
+OBJ_TOGGLE(root_only, B_ROOT_ONLY)
+static WINAPI u8 animator_is_visible(void *a) { (void)a; return 1; }
+
+static WINAPI int32_t cam_get_no_cull(void *c) { props *p = state(c, 0); return p ? p->no_culling_mask : 0; }
+static WINAPI void cam_set_no_cull(void *c, int32_t v) { props *p = state(c, 1); if (p) p->no_culling_mask = v; }
+
+// ---- global toggles and statistics ------------------------------------------------------------
+#define GLOBAL(T, name, init)                                                    \
+    static T g_##name = init;                                                    \
+    static WINAPI T get_g_##name(void) { return g_##name; }                     \
+    static WINAPI void set_g_##name(T v) { g_##name = v; }
+GLOBAL(u8, destroy_not_awoken, 0)
+GLOBAL(u8, cleanup_awoken, 0)
+GLOBAL(u8, cleanup_not_awoken, 0)
+GLOBAL(u8, skip_preload_deps, 0)
+GLOBAL(u8, lbuffer_dealloc, 0)
+GLOBAL(u8, nvn_usage, 0)
+GLOBAL(u8, additive_loop_opt, 0)
+GLOBAL(u8, avatar_root_is_animator, 0)
+GLOBAL(u8, gui_enabled, 1)
+GLOBAL(u8, ps_dealloc_inactive, 0)
+GLOBAL(u8, ps_disable_all, 0)
+GLOBAL(u8, ps_disable_fixed, 0)
+GLOBAL(u8, unfix_fixed_update, 0)
+GLOBAL(u8, hdr_allowed, 1)
+GLOBAL(float, mip_bias, 0)
+GLOBAL(int32_t, jobs_threshold, 0)
+GLOBAL(u8, gd0, 0) GLOBAL(u8, gd1, 0) GLOBAL(u8, gd2, 0) GLOBAL(u8, gd3, 0) GLOBAL(u8, gd4, 0)
+GLOBAL(u8, gd5, 0) GLOBAL(u8, gd6, 0) GLOBAL(u8, gd7, 0) GLOBAL(u8, gd8, 0) GLOBAL(u8, gd9, 0)
+GLOBAL(u8, gd10, 0) GLOBAL(u8, gd11, 0)
+
+static float hdr_values[6];   // HDROutputSettings, kept for the EDR output path (milestone 5b)
+static WINAPI void hdr_gamut(float v) { hdr_values[0] = v; }
+static WINAPI void hdr_image(float v) { hdr_values[1] = v; }
+static WINAPI void hdr_paper(float v) { hdr_values[2] = v; }
+static WINAPI void hdr_shoulder(float v) { hdr_values[3] = v; }
+static WINAPI void hdr_tvmax(float v) { hdr_values[4] = v; }
+static WINAPI void hdr_tvmin(float v) { hdr_values[5] = v; }
+// HDR output is not wired to EDR yet: report it as unavailable unless WISPS_HDR is set.
+static WINAPI u8 screen_hdr_compatible(void) { return getenv("WISPS_HDR") != NULL; }
+
+static double load_slice[5] = {2, 4, 10, 0, 50};   // ThreadPriority Low, BelowNormal, Normal, -, High (ms)
+static double load_slice_default(int p) { static const double d[5] = {2, 4, 10, 10, 50}; return p >= 0 && p < 5 ? d[p] : 10; }
+static WINAPI double app_get_slice(int p) { return p >= 0 && p < 5 ? load_slice[p] : 10; }
+static WINAPI double app_get_slice_default(int p) { return load_slice_default(p); }
+static WINAPI void app_set_slice(int p, double ms) { if (p >= 0 && p < 5) load_slice[p] = ms; }
+static WINAPI void app_reset_slice(void) { for (int i = 0; i < 5; i++) load_slice[i] = load_slice_default(i); }
+static WINAPI double app_execute_jobs(double ms, int filter) { (void)ms; (void)filter; return 0; }
+static WINAPI void *app_locale_name(void) { return managed_string("en-US"); }
+static WINAPI int64_t app_geo_nation(void) { return 244; }        // United States
+static WINAPI int64_t app_geo_region(void) { return 39070; }      // World
+static WINAPI void *app_loading_messages(void) { return managed_string(""); }
+static WINAPI u8 app_alloc_info(int i, void **name, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
+    (void)i; *name = NULL; *a = *b = *c = *d = 0; return 0;
+}
+static WINAPI void app_nvn_stats(int u, int32_t *a, int32_t *b, int32_t *c) { (void)u; *a = *b = *c = 0; }
+static WINAPI u8 app_bucket_for_label(int a, int b, uint32_t *o) { (void)a; (void)b; *o = 0; return 0; }
+static WINAPI u8 app_bucket_size(int a, uint32_t *o) { (void)a; *o = 0; return 0; }
+static WINAPI u8 app_label_info(int a, uint32_t *o1, uint32_t *o2) { (void)a; *o1 = *o2 = 0; return 0; }
+static WINAPI u8 app_label_name(int a, void **o) { (void)a; *o = NULL; return 0; }
+
+static WINAPI uint64_t gc_heap(void) { DLL(f, int64_t(WINAPI *)(void), "il2cpp_gc_get_heap_size"); return (uint64_t)f(); }
+static WINAPI uint64_t gc_used(void) { DLL(f, int64_t(WINAPI *)(void), "il2cpp_gc_get_used_size"); return (uint64_t)f(); }
+static WINAPI int32_t gc_collect_little(void) { DLL(f, int32_t(WINAPI *)(void), "il2cpp_gc_collect_a_little"); return f(); }
+static WINAPI uint64_t mem_big(void) { return 8ull << 30; }       // allocatable / free / reserved: plenty
+static WINAPI uint64_t mem_allocated(void) { return 2ull << 30; }
+static WINAPI int32_t exe_size_mb(void) { return 120; }
+static WINAPI int64_t dying_message(int size) {
+    static void *buf;
+    if (!buf && size > 0) buf = calloc(1, (size_t)size);
+    return (int64_t)buf;
+}
+
+// ---- generic no-ops / constants ---------------------------------------------------------------
+static WINAPI void nop(void) {}
+static WINAPI void nop_p(void *a) { (void)a; }
+static WINAPI void nop_pp(void *a, void *b) { (void)a; (void)b; }
+static WINAPI u8 ret_false(void) { return 0; }
+static WINAPI u8 ret_false_p(void *a) { (void)a; return 0; }
+static WINAPI int32_t ret_zero(void) { return 0; }
+static WINAPI float ret_zero_f(void) { return 0; }
+static WINAPI uint64_t ret_zero_u64(void) { return 0; }
+
+// ---- Moon's native verlet animation (not implemented yet) ---------------------------------
+static WINAPI u8 verlet_create(void *graph, void *handle) { (void)graph; (void)handle; return 0; }
+static WINAPI int32_t verlet_begin_group(void *h) { (void)h; return 0; }
+
+// ---- registration -----------------------------------------------------------------------------
+#define E(name, fn) {"UnityEngine." name, (void *)(fn)}
+static const struct { const char *name; void *fn; } moon_icalls[] = {
+    E("AnimationCurve::CopyFrom", curve_copy_from),
+    E("Animations.AnimationVerletPlayable::AddChainInternal", nop),
+    E("Animations.AnimationVerletPlayable::BeginGroupInternal", verlet_begin_group),
+    E("Animations.AnimationVerletPlayable::CreateHandleInternal_Injected", verlet_create),
+    E("Animations.AnimationVerletPlayable::EndGroupInternal", nop),
+    E("Animations.AnimationVerletPlayable::SetConfigurationInternal_Injected", nop),
+    E("Animations.AnimationVerletPlayable::SetGroupWeightInternal", nop),
+    E("Animator::get_additiveLoopingAnimationOptimizationEnabled", get_g_additive_loop_opt),
+    E("Animator::set_additiveLoopingAnimationOptimizationEnabled", set_g_additive_loop_opt),
+    E("Animator::get_avatarRootIsAnimator", get_g_avatar_root_is_animator),
+    E("Animator::set_avatarRootIsAnimator", set_g_avatar_root_is_animator),
+    E("Animator::get_clipBindingCacheEnabled", get_clip_cache), E("Animator::set_clipBindingCacheEnabled", set_clip_cache),
+    E("Animator::get_filterJointsOptimizationEnabled", get_filter_joints), E("Animator::set_filterJointsOptimizationEnabled", set_filter_joints),
+    E("Animator::get_isOptimizeAnimationSystemEnabled", get_opt_anim), E("Animator::set_isOptimizeAnimationSystemEnabled", set_opt_anim),
+    E("Animator::get_isOptimizeFor3dCharacters", get_opt_3d), E("Animator::set_isOptimizeFor3dCharacters", set_opt_3d),
+    E("Animator::get_processOnlyRootMotion", get_root_only), E("Animator::set_processOnlyRootMotion", set_root_only),
+    E("Animator::get_isVisible", animator_is_visible),
+    E("Application::ExecuteJobsForDuration", app_execute_jobs),
+    E("Application::GetAllocatorDebugInfo", app_alloc_info),
+    E("Application::GetAllocatorDebugLock", nop), E("Application::ReleaseAllocatorDebugLock", nop),
+    E("Application::GetAllowLBufferDeallocation", get_g_lbuffer_dealloc), E("Application::SetAllowLBufferDeallocation", set_g_lbuffer_dealloc),
+    E("Application::GetAllowNvnBufferUsage", get_g_nvn_usage), E("Application::SetAllowNvnBufferUsage", set_g_nvn_usage),
+    E("Application::SetAllowNvnPoolSizeOverride", nop_p),
+    E("Application::GetAndResetMainThreadLoadingMessages", app_loading_messages),
+    E("Application::GetDefaultLoadingIntegrationTimeSlice", app_get_slice_default),
+    E("Application::GetLoadingIntegrationTimeSlice", app_get_slice),
+    E("Application::SetLoadingIntegrationTimeSlice", app_set_slice),
+    E("Application::ResetLoadingIntegrationTimeSlice", app_reset_slice),
+    E("Application::GetLargestSingleLBufferAllocation", ret_zero_u64),
+    E("Application::GetNumAllocatorsDebug", ret_zero),
+    E("Application::GetNvnBufferLock", nop), E("Application::ReleaseNvnBufferLock", nop),
+    E("Application::GetNvnPoolStats", app_nvn_stats),
+    E("Application::ResetNvnBufferRemapping", nop_p), E("Application::SetNvnBufferRemapping", nop_pp),
+    E("Application::SetNvnPoolSize", nop_pp),
+    E("Application::MemoryProfileGetBucketCount", ret_zero),
+    E("Application::MemoryProfileGetBucketForLabelIndex", app_bucket_for_label),
+    E("Application::MemoryProfileGetBucketSize", app_bucket_size),
+    E("Application::MemoryProfileGetInfoForLabelIndex", app_label_info),
+    E("Application::MemoryProfileGetLabelCount", ret_zero),
+    E("Application::MemoryProfileGetLabelName", app_label_name),
+    E("Application::SetJobWorkerParameters", nop),
+    E("Application::get_callDestroyWhenNotAwoken", get_g_destroy_not_awoken), E("Application::set_callDestroyWhenNotAwoken", set_g_destroy_not_awoken),
+    E("Application::get_callMoonCleanupWhenAwoken", get_g_cleanup_awoken), E("Application::set_callMoonCleanupWhenAwoken", set_g_cleanup_awoken),
+    E("Application::get_callMoonCleanupWhenNotAwoken", get_g_cleanup_not_awoken), E("Application::set_callMoonCleanupWhenNotAwoken", set_g_cleanup_not_awoken),
+    E("Application::get_skipPreloadDependencies", get_g_skip_preload_deps), E("Application::set_skipPreloadDependencies", set_g_skip_preload_deps),
+    E("Application::set_reportMainThreadLoading", nop_p),
+    E("Application::get_userDefaultLocaleName", app_locale_name),
+    E("Application::get_userGeoIDNation", app_geo_nation), E("Application::get_userGeoIDRegion", app_geo_region),
+    E("Behaviour::get_moonReady", obj_get_ready), E("Behaviour::set_moonReady", obj_set_ready),
+    E("Camera::IncrementMotionVectorFrameIndex", nop_p),
+    E("Camera::get_noCullingMask", cam_get_no_cull), E("Camera::set_noCullingMask", cam_set_no_cull),
+    E("CapsuleCollider::Internal_BatchedSetRadiusAndHeight", capsule_batch),
+    E("CapsuleCollider::SetRadiusAndHeight", capsule_set_rh),
+    E("CapsuleCollider::set_moonFastResize", collider_fast_resize),
+    E("SphereCollider::set_moonFastResize", collider_fast_resize),
+    E("Component::HasComponent", comp_has_component),
+    E("Component::get_gameObjectNative", comp_go_native),
+    E("Component::get_transformNative", comp_transform_native),
+    E("ConfigurableJoint::Internal_SetTentacleAnchorsBatched", joint_tentacle_anchors),
+    E("Experimental.Rendering.GraphicsDeviceSettings::get_ClearKeywords", get_g_gd0), E("Experimental.Rendering.GraphicsDeviceSettings::set_ClearKeywords", set_g_gd0),
+    E("Experimental.Rendering.GraphicsDeviceSettings::get_ClearSavedProps", get_g_gd1), E("Experimental.Rendering.GraphicsDeviceSettings::set_ClearSavedProps", set_g_gd1),
+    E("Experimental.Rendering.GraphicsDeviceSettings::get_EnableGfxJobsQueue", get_g_gd2), E("Experimental.Rendering.GraphicsDeviceSettings::set_EnableGfxJobsQueue", set_g_gd2),
+    E("Experimental.Rendering.GraphicsDeviceSettings::get_EnableJobsThreshold", get_g_gd3), E("Experimental.Rendering.GraphicsDeviceSettings::set_EnableJobsThreshold", set_g_gd3),
+    E("Experimental.Rendering.GraphicsDeviceSettings::get_EnablePreparePrewarm", get_g_gd4), E("Experimental.Rendering.GraphicsDeviceSettings::set_EnablePreparePrewarm", set_g_gd4),
+    E("Experimental.Rendering.GraphicsDeviceSettings::get_EnableRTProfiling", get_g_gd5), E("Experimental.Rendering.GraphicsDeviceSettings::set_EnableRTProfiling", set_g_gd5),
+    E("Experimental.Rendering.GraphicsDeviceSettings::get_SetTLCCBOnce", get_g_gd6), E("Experimental.Rendering.GraphicsDeviceSettings::set_SetTLCCBOnce", set_g_gd6),
+    E("Experimental.Rendering.GraphicsDeviceSettings::get_SkipStateChanges", get_g_gd7), E("Experimental.Rendering.GraphicsDeviceSettings::set_SkipStateChanges", set_g_gd7),
+    E("Experimental.Rendering.GraphicsDeviceSettings::get_enableRenderThreadOptimizations", get_g_gd8), E("Experimental.Rendering.GraphicsDeviceSettings::set_enableRenderThreadOptimizations", set_g_gd8),
+    E("Experimental.Rendering.GraphicsDeviceSettings::get_enableSingleCopyCb", get_g_gd9), E("Experimental.Rendering.GraphicsDeviceSettings::set_enableSingleCopyCb", set_g_gd9),
+    E("Experimental.Rendering.GraphicsDeviceSettings::get_enableUseLargestCb", get_g_gd10), E("Experimental.Rendering.GraphicsDeviceSettings::set_enableUseLargestCb", set_g_gd10),
+    E("Experimental.Rendering.GraphicsDeviceSettings::get_propertyLocCache", get_g_gd11), E("Experimental.Rendering.GraphicsDeviceSettings::set_propertyLocCache", set_g_gd11),
+    E("Experimental.Rendering.GraphicsDeviceSettings::get_JobsThreshold", get_g_jobs_threshold), E("Experimental.Rendering.GraphicsDeviceSettings::set_JobsThreshold", set_g_jobs_threshold),
+    E("Experimental.Rendering.ScriptableRenderContext::PrepareDrawRenderers_Internal_Injected", nop),
+    E("GUI::get_enableGUISystem", get_g_gui_enabled), E("GUI::set_enableGUISystem", set_g_gui_enabled),
+    E("GameObject::AddMoonFlagToHierarchy", go_add_flag_h), E("GameObject::RemoveMoonFlagFromHierarchy", go_del_flag_h),
+    E("GameObject::HasComponent", go_has_component),
+    E("GameObject::SetDisableSimulation", go_disable_sim), E("GameObject::SetDisableSimulationToHierarchy", go_disable_sim_h),
+    E("GameObject::SetMoonHiddenToHierarchy", go_hide1), E("GameObject::SetMoonHidden2ToHierarchy", go_hide2),
+    E("GameObject::SetMoonHidden3ToHierarchy", go_hide3), E("GameObject::SetMoonReadyToHierarchy", go_ready_h),
+    E("GameObject::TryGetComponentFastPath", go_try_get_fast), E("GameObject::TryGetComponentInternal", go_try_get_component),
+    E("GameObject::get_moonFlags", go_get_flags), E("GameObject::set_moonFlags", go_set_flags),
+    E("GameObject::get_moonReady", obj_get_ready), E("GameObject::set_moonReady", obj_set_ready),
+    E("GeometryUtility::Internal_TestPlanesAABBBatched", test_planes_aabb_batched),
+    E("HDROutputSettings::SetColorGamutExpansion", hdr_gamut), E("HDROutputSettings::SetImageLuminanceInNits", hdr_image),
+    E("HDROutputSettings::SetPaperWhiteInNits", hdr_paper), E("HDROutputSettings::SetSoftShoulderInNits", hdr_shoulder),
+    E("HDROutputSettings::SetTvMaxBrightnessInNits", hdr_tvmax), E("HDROutputSettings::SetTvMinBrightnessInNits", hdr_tvmin),
+    E("Jobs.TransformAccess::SetPositionAndRotation_Injected", ta_set_pos_rot),
+    E("Jobs.TransformAccess::TransformPoint_Injected", ta_transform_point),
+    E("Material::SetAlphaFastImpl", mat_set_alpha), E("Material::SetIntImpl", mat_set_int),
+    E("Material::SetVectorArrayExImpl", mat_set_vec_array_ex),
+    E("Mesh::EditorSetReadable", nop_pp),
+    E("Moon.MoonTweaks::get_millisecondsSpentOnTimeslicedIntegration", ret_zero_f),
+    E("Moon.MoonTweaks::set_bypassParticleEmitterCollisionChecks", nop_p),
+    E("Object::BatchDestroy", obj_batch_destroy),
+    E("ParticleSystem::GetDeallocateInactiveParticles", get_g_ps_dealloc_inactive), E("ParticleSystem::SetDeallocateInactiveParticles", set_g_ps_dealloc_inactive),
+    E("ParticleSystem::GetDisableAllParticles", get_g_ps_disable_all), E("ParticleSystem::SetDisableAllParticles", set_g_ps_disable_all),
+    E("ParticleSystem::GetDisableFixedTimestep", get_g_ps_disable_fixed), E("ParticleSystem::SetDisableFixedTimestep", set_g_ps_disable_fixed),
+    E("Playables.PlayableGraph::EvaluateAnimation_Injected", graph_evaluate_animation),
+    E("Renderer::get_cullingCategoryMask", ren_get_cull), E("Renderer::set_cullingCategoryMask", ren_set_cull),
+    E("Renderer::get_customBounds_Injected", ren_get_bounds), E("Renderer::set_customBounds_Injected", ren_set_bounds),
+    E("Renderer::get_moonHidden", ren_get_hidden1), E("Renderer::set_moonHidden", ren_set_hidden1),
+    E("Renderer::get_moonHidden2", ren_get_hidden2), E("Renderer::set_moonHidden2", ren_set_hidden2),
+    E("Renderer::get_moonHidden3", ren_get_hidden3), E("Renderer::set_moonHidden3", ren_set_hidden3),
+    E("Renderer::get_moonOffsetZ", ren_get_offset_z), E("Renderer::set_moonOffsetZ", ren_set_offset_z),
+    E("Rendering.CommandBuffer::BeginSampleInternal", nop_pp), E("Rendering.CommandBuffer::EndSampleInternal", nop_pp),
+    E("Rendering.CommandBuffer::LoadGlobalProperties", nop_pp),
+    E("Rendering.CommandBuffer::SetGlobalVectorArrayEx", cb_set_global_vec_array_ex),
+    E("Rendering.CommandBuffer::SetSkinPoseBuffer", nop),
+    E("Rendering.CommandBuffer::SuspendJobsThreshold", nop_p),
+    E("Rendering.CommandBuffer::SwitchIntoFastMemory", nop), E("Rendering.CommandBuffer::SwitchOutOfFastMemory", nop),
+    E("Rendering.CommandBuffer::WakeupRenderThread", nop_p),
+    E("Resources::DecrementRefCountersForObjects", nop_p), E("Resources::IncrementRefCountersForObjects", nop_p),
+    E("Resources::GetObjectMapUnusedLeft", ret_zero), E("Resources::GetObjectsCount", ret_zero),
+    E("Resources::MarkedAssetsPanicCount", ret_zero), E("Resources::MarkedAssetsUnloadQueueSize", ret_zero),
+    E("Resources::ReferenceCountCount", ret_zero), E("Resources::SetCleanupMarkedAssetsOperationPriority", nop_p),
+    E("Resources::UnloadUnusedAssetsImmediate", res_unload_unused_immediate),
+    E("Rigidbody::Internal_AddForceAndTorqueBatched", rb_add_force_torque),
+    E("Rigidbody::Internal_AddForceBatched", rb_add_force),
+    E("Rigidbody::Internal_GetRigidbodyPropertiesBatched", rb_get_props),
+    E("Rigidbody::Internal_SetRigidbodyVelocityBatched", rb_set_velocity),
+    E("Rigidbody::get_disableSimulation", rb_get_disable_sim), E("Rigidbody::set_disableSimulation", rb_set_disable_sim),
+    E("Screen::get_hdrAllowed", get_g_hdr_allowed), E("Screen::set_hdrAllowed", set_g_hdr_allowed),
+    E("Screen::get_hdrCompatible", screen_hdr_compatible),
+    E("Shader::KeywordToID", shader_keyword_to_id),
+    E("SkinnedMeshRenderer::IsUsingComputeSkinPoseBuffer", ret_false_p),
+    E("SkinnedMeshRenderer::LoadSkinningMatricesIntoComputeBuffer", nop_pp),
+    E("SnakeAnimator::AddJoint_Injected", nop_pp), E("SnakeAnimator::BeginChain_Injected", nop_pp),
+    E("SnakeAnimator::ResetSimulation", nop_p), E("SnakeAnimator::Simulate", nop_p),
+    E("SystemInfo::GCCollectALittle", gc_collect_little),
+    E("SystemInfo::GetAllocatableSize", mem_big), E("SystemInfo::GetTotalFreeSize", mem_big),
+    E("SystemInfo::GetTotalReservedMemory", mem_big), E("SystemInfo::GetFirmwareFreeSize", mem_big),
+    E("SystemInfo::GetFirmwareFreeSizeMinimum", mem_big), E("SystemInfo::GetTotalAllocatedMemory", mem_allocated),
+    E("SystemInfo::GetDyingMessagePointerNative", dying_message),
+    E("SystemInfo::GetExecutableSizeMB", exe_size_mb),
+    E("SystemInfo::GetGCHeapSize", gc_heap), E("SystemInfo::GetGCUsedSize", gc_used),
+    E("SystemInfo::GetGlobalMipBias", get_g_mip_bias), E("SystemInfo::SetGlobalMipBias", set_g_mip_bias),
+    E("SystemInfo::SetGCFreeSpaceDivisor", nop_p), E("SystemInfo::SetGCHeapSize", nop_p),
+    E("SystemInfo::SetGCReservedHeapSize", nop_p), E("SystemInfo::SetGlobalTexFilter", nop_p),
+    E("Time::get_unFixFixedUpdate", get_g_unfix_fixed_update), E("Time::set_unFixFixedUpdate", set_g_unfix_fixed_update),
+    E("Time::set_deltaTimeOverride", nop),
+    E("Time::set_fixedDeltaTimeNoMax", 0),          // filled in at registration (stock set_fixedDeltaTime)
+    E("Transform::Internal_BatchedGetTransformValues", tr_batch_get),
+    E("Transform::Internal_BatchedGetTransformValuesWithCount", tr_batch_get_n),
+    E("Transform::Internal_BatchedSetTransformValues", tr_batch_set),
+    E("Transform::Internal_BatchedSetTransformValuesWithCount", tr_batch_set_n),
+    {0},
+};
+
+static WINAPI void time_set_fixed_dt(float v) { MAC(f, void (*)(float), "Time::set_fixedDeltaTime"); f(v); }
+
+// Called once, before the Mac player registers its own icalls.
+void moon_register_icalls(void (WINAPI *add)(const char *, void *)) {
+    int n = 0;
+    for (int i = 0; moon_icalls[i].name; i++, n++) {
+        void *fn = moon_icalls[i].fn;
+        if (!strcmp(moon_icalls[i].name, "UnityEngine.Time::set_fixedDeltaTimeNoMax")) fn = (void *)time_set_fixed_dt;
+        add(moon_icalls[i].name, fn);
+    }
+    fprintf(stderr, "[moon] registered %d Moon engine icalls\n", n);
+}
+
+// Wrap engine icalls whose behaviour Moon's API extends. Returns the replacement (Windows
+// convention) or NULL to register the engine's own function as usual.
+void *moon_wrap_icall(const char *name, void *mac_fn) {
+    if (!strcmp(name, "UnityEngine.Renderer::set_enabled")) { real_ren_set_enabled = mac_fn; return (void *)ov_ren_set_enabled; }
+    if (!strcmp(name, "UnityEngine.Renderer::get_enabled")) { real_ren_get_enabled = mac_fn; return (void *)ov_ren_get_enabled; }
+    return NULL;
+}

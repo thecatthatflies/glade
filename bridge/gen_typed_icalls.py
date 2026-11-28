@@ -27,11 +27,12 @@ def main():
     src, names_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
     wanted = set(l.strip() for l in open(names_path) if l.strip())
     lines = open(src, encoding="utf-8", errors="replace").read().splitlines()
-    structs, enums = set(), set()
+    structs, enums, classes = set(), set(), set()
     for l in lines:
-        m = re.match(r"^\S.*?\b(struct|enum) ([\w.<>`]+)", l)
+        m = re.match(r"^\S.*?\b(struct|enum|class|interface) ([\w.<>`]+)", l)
         if m:
-            (structs if m.group(1) == "struct" else enums).add(m.group(2).split(".")[-1])
+            {"struct": structs, "enum": enums}.get(m.group(1), classes).add(m.group(2).split(".")[-1].split("<")[0])
+    structs -= classes          # a name that is also a class (Object, Type...) is passed as a pointer
     ns, cls = "", ""
     entries, unsupported = [], []
     seen = set()
