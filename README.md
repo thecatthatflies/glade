@@ -95,23 +95,14 @@ share `build/WotW.app` (it holds converted game data and Unity's player).
 
 ## How it works
 
-- `loader/`: a PE loader for the Windows `GameAssembly.dll` and the Win32 shims it imports
-  (files, threads, sync objects, virtual memory, locale, Winsock stubs), a per-thread fake TEB,
-  and Windows x64 exception handling over the DLL's `.pdata` unwind tables.
-- `bridge/`: `GameAssembly.dylib`, which the Mac player loads as if it were native game code.
-  It forwards the `il2cpp_*` API to the DLL, converts calls between the Windows and Mac calling
-  conventions in both directions, implements Moon's extra engine API (`moon_icalls.c`) and patches
-  the player's serializer for Moon's generic types.
-- `tools/`: the data converter (`convert_data.py` and a fixer per changed class), the shader
-  pipeline (`unityshader/`, `dxbc2metal/`), `make_app.sh`, and analysis helpers.
-- [PLAN.md](PLAN.md): build facts, probe results, the roadmap (toward a static arm64
-  recompilation and a DMG installer) and a dated progress log.
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the long-form bring-up notes, what was found about
-  the game's build and Moon's engine, and the debugging switches.
+The game's own Windows code runs inside Unity's macOS player: our loader stands in for Windows,
+and a bridge connects that code to the Mac player, including the extra engine features Moon
+Studios added to their version of Unity. The game's data is converted to the Mac format and its
+shaders are translated to Metal. There is no Wine and no virtual machine; for now the game code
+runs under Rosetta 2, and a recompile to native arm64 is planned.
 
-The analysis tools (`tools/fieldorder.py`, `tools/windis.py`, `loader/wisps-loader`) look for
-copies of the game's `GameAssembly.dll` and `UnityPlayer.dll` in `game-files/`, which git
-ignores.
+More: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (each part in detail, and everything found
+along the way) and [PLAN.md](PLAN.md) (roadmap and progress log).
 
 ## Legal
 

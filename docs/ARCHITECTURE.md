@@ -9,6 +9,25 @@ Game files are copyrighted: never commit them or share them. Keep your install o
 repository; `game-files/` (ignored by git) may hold copies of `GameAssembly.dll`,
 `global-metadata.dat` and `UnityPlayer.dll` for the analysis tools.
 
+## Repository layout
+
+- `loader/`: a PE loader for the Windows `GameAssembly.dll` and the Win32 shims it imports
+  (files, threads, sync objects, virtual memory, locale, Winsock stubs), a per-thread fake TEB,
+  and Windows x64 exception handling over the DLL's `.pdata` unwind tables.
+- `bridge/`: `GameAssembly.dylib`, which the Mac player loads as if it were native game code.
+  It forwards the `il2cpp_*` API to the DLL, converts calls between the Windows and Mac calling
+  conventions in both directions, implements Moon's extra engine API (`moon_icalls.c`) and patches
+  the player's serializer for Moon's generic types.
+- `tools/`: the install check (`check_game.py`), the data converter (`convert_data.py` and a fixer
+  per changed class), the shader pipeline (`unityshader/`, `dxbc2metal/`), `make_app.sh`, and
+  analysis helpers.
+- [PLAN.md](../PLAN.md): build facts, probe results, the roadmap (toward a static arm64
+  recompilation and a DMG installer) and a dated progress log.
+
+The analysis tools (`tools/fieldorder.py`, `tools/windis.py`, `loader/wisps-loader`) look for
+copies of the game's `GameAssembly.dll` and `UnityPlayer.dll` in `game-files/`, which git
+ignores.
+
 ## Supported build
 
 - Microsoft Store / Xbox app PC build, package `Microsoft.Patagonia` 1.0.8978.0. Its files are
