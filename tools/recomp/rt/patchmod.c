@@ -12,6 +12,19 @@
 extern const uint64_t patch_list[];
 extern const unsigned patch_count;
 lifted_fn rt_lookup(uint64_t va);
+long rt_index(uint64_t va);
+extern const unsigned char *rt_enabled;
+static unsigned char *enabled;
+
+static void check_entry(cpu_t *c);
+
+// Patches one function and, when running a subset, enables its lifted version for calls too.
+static int patch_one(unsigned i) {
+    long k = rt_index(patch_list[i]);
+    if (k < 0) return -1;
+    if (enabled) enabled[k] = 1;
+    return rt_patch(patch_list[i], getenv("GLADE_RT_CHECK") ? check_entry : lifted_table[k].fn);
+}
 static void (*say)(const char *, ...);
 
 // GLADE_RT_CHECK: debugging, every patched function enters through check_entry, which runs the
@@ -39,6 +52,10 @@ void glade_mod_early(const glade_mod_api *api) {
     // for bisecting (tools/recomp/find_culprit.py).
     unsigned lo = 0, hi = patch_count, n = 0;
     const char *range = getenv("PATCH_RANGE"), *skip = getenv("PATCH_SKIP");
+    if (range || skip || getenv("PATCH_ONLY")) {     // a subset: only it runs lifted, calls included
+        enabled = calloc(lifted_count, 1);
+        rt_enabled = enabled;
+    }
     if (range) { lo = (unsigned)atoi(range); if (strchr(range, ':')) hi = (unsigned)atoi(strchr(range, ':') + 1); }
     if (hi > patch_count) hi = patch_count;
     if (lo < hi) checked = rt_lookup(patch_list[lo]);
@@ -48,7 +65,7 @@ void glade_mod_early(const glade_mod_api *api) {
         if (*only) checked = rt_lookup(patch_list[atoi(only)]);
         for (const char *q = only; q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL) {
             unsigned i = (unsigned)atoi(q);
-            if (i < patch_count && rt_patch(patch_list[i], getenv("GLADE_RT_CHECK") ? check_entry : rt_lookup(patch_list[i])) == 0) n++;
+            if (i < patch_count && patch_one(i) == 0) n++;
         }
         say("%u of %u functions now run lifted code (%u lifted in all)", n, patch_count, lifted_count);
         return;
@@ -57,7 +74,7 @@ void glade_mod_early(const glade_mod_api *api) {
         int skipped = 0;
         for (const char *q = skip; q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL)
             if ((unsigned)atoi(q) == i) { skipped = 1; break; }
-        if (!skipped && rt_patch(patch_list[i], getenv("GLADE_RT_CHECK") ? check_entry : rt_lookup(patch_list[i])) == 0) n++;
+        if (!skipped && patch_one(i) == 0) n++;
     }
     say("%u of %u functions now run lifted code (%u lifted in all)", n, patch_count, lifted_count);
     }

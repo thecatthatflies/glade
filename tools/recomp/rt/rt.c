@@ -60,14 +60,24 @@ uint64_t rt_return_fixup(uint64_t rip, uint64_t rsp) {
     return 0;
 }
 
-lifted_fn rt_lookup(uint64_t va) {
+// When set (one byte per lifted_table entry), only the enabled lifted functions are used: the
+// patch mod sets it when told to run a subset, so that "these functions run lifted" also holds for
+// calls between lifted functions, not just for entries from original code.
+const unsigned char *rt_enabled;
+
+long rt_index(uint64_t va) {
     unsigned lo = 0, hi = lifted_count;
     while (lo < hi) {
         unsigned mid = (lo + hi) / 2;
         if (lifted_table[mid].va < va) lo = mid + 1;
         else hi = mid;
     }
-    return lo < lifted_count && lifted_table[lo].va == va ? lifted_table[lo].fn : 0;
+    return lo < lifted_count && lifted_table[lo].va == va ? (long)lo : -1;
+}
+
+lifted_fn rt_lookup(uint64_t va) {
+    long i = rt_index(va);
+    return i >= 0 && (!rt_enabled || rt_enabled[i]) ? lifted_table[i].fn : 0;
 }
 
 void rt_call(cpu_t *c, uint64_t target) {
