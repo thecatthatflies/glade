@@ -132,3 +132,19 @@ shaders (`Kernel 'CullLights' not found`, about 35,000 times a minute) still hav
 kernels, and Unity's built-in shaders in `Resources/unity_builtin_extra` (`Sprites/Default`...)
 have no Metal programs yet. Next: Metal kernels for compute shaders, then the built-in shaders.
 (Screenshots: Stage Manager parks the window in its side strip, so capture it in front.)
+
+### 2026-11-28: compute shaders on Metal; Moon's culling is next
+`tools/unityshader/addmetal_compute.py` gives the compute shaders Metal kernels (RDEF rebuilt from
+Unity's tables and the SHEX declarations, HLSLcc, checked with the Metal compiler): 15 of the
+game's 16 kernels, including the tiled light culling and the GPU mesh trails (ImageComparison, a
+QA tool, needs an append counter HLSLcc's Metal backend doesn't declare). Unity's built-in shaders
+in `Resources/unity_builtin_extra` get Metal programs too (286 / 286). R32_UInt render textures
+are allowed on Metal. `WISPS_SCREENSHOT=<png>@<frame>` saves a frame from inside the game.
+
+Moon's render pipeline now runs, and stops at culling: Moon changed `CullResults` (two fields,
+`visibleRendererCategories` and `onRendererCategoriesReady`, before `visibleRenderers`) and
+`ScriptableCullingParameters` (`m_NoCullingMask`, `rendererCulling`), so the stock player writes
+its culling results over Moon's fields (IndexOutOfRange in `OnRenderImage`, then a crash in
+`Array.Copy`). Next: shim `GetCullingParameters_Internal` and `Internal_Cull_Injected` between the
+two layouts, and rebuild Moon's renderer culling categories from `Renderer.m_CullingCategoryMask`
+(kept in a side table instead of dropped during conversion).
