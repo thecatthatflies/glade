@@ -331,3 +331,14 @@ the same image. Next: saves, then audio output.
   the default endpoint, its id and its friendly name, and then stops without activating the
   audio client. Next: find in Wwise's WASAPI sink what it checks after the name, so it opens
   the client; then sound plays and the prologue should advance (and saves can be tested).
+
+### 2026-11-28: the prologue is playable; saves work
+Correction to the previous entry: the prologue was never stuck on audio. Its first gameplay
+section waits on a `WaitForTriggerEntity`, i.e. for the player to walk there, and the automated
+runs had only pushed Ori right, into the end of the log. Held left, Ori runs off the log into the
+forest with the camera following. Saving works end to end: `WISPS_INVOKE` called
+`SaveGameController.PerformSave`, which wrote `saveFile0.uberstate` (12.5 KB) under Application
+Support; the save slot screen lists it ("Inkwater Marsh - 0%, 00:01:17, Normal") and loads it.
+Audio is still silent: Wwise enumerates the WASAPI device but never creates its output (no sink
+creation runs at all; its Init returns success and the game asks for the default shareset).
+Next: find why Wwise's output manager never instantiates the system sink, then real sound.
