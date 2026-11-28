@@ -3,6 +3,7 @@
 //   WISPS_WATCH="<entry>,<entry>,..."   WISPS_WATCH_EVERY=<frames> (default 600)
 //   entry:  Class:staticField[.field...]   a static field, then fields of the objects it points to
 //           @Class.field[.field...]        fields of the first live object of a UnityEngine.Object
+//           @Ns.Class:field[.field...]     the same for a class in a namespace
 //                                          type (found with Object.FindObjectsOfType)
 //           float:Time::get_deltaTime      a no-argument engine getter returning float
 //   A field may be indexed: Actions[3] (List<T> or array element).
@@ -118,7 +119,9 @@ static void watch_entry(const char *e, char *out, size_t n) {
         return;
     }
     if (e[0] == '@') {                                     // first live object of a type
-        char cls[256]; const char *dot = strchr(e + 1, '.');
+        // "@Class.field..." or, for a namespaced class, "@Ns.Class:field..."
+        char cls[256]; const char *colon = strchr(e + 1, ':');
+        const char *dot = colon ? colon : strchr(e + 1, '.');
         snprintf(cls, sizeof cls, "%.*s", dot ? (int)(dot - e - 1) : (int)strlen(e + 1), e + 1);
         Il2CppClass *k = find_class(cls);
         if (!k) { snprintf(out, n, "no class %s", cls); return; }
