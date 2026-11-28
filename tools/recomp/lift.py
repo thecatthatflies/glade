@@ -48,8 +48,10 @@ CONDS = {"o": "O", "no": "NO", "b": "B", "c": "B", "nae": "B", "ae": "AE", "nb":
          "ge": "GE", "nl": "GE", "le": "LE", "ng": "LE", "g": "G", "nle": "G"}
 
 
-SPILL = " ".join(f"c->gpr[{i}] = r{i}_;" for i in range(16))
-RELOAD = " ".join(f"r{i}_ = c->gpr[{i}];" for i in range(16))
+SPILL = (" ".join(f"c->gpr[{i}] = r{i}_;" for i in range(16)) + " "
+         + " ".join(f"memcpy(c->xmm[{i}], &x{i}_, 16);" for i in range(16)))
+RELOAD = (" ".join(f"r{i}_ = c->gpr[{i}];" for i in range(16)) + " "
+          + " ".join(f"memcpy(&x{i}_, c->xmm[{i}], 16);" for i in range(16)))
 
 
 def r(i):
@@ -70,6 +72,8 @@ def parse_operand(text, next_va):
     if t in REGS:
         i, sz, high = REGS[t]
         return Operand("reg", sz, reg=i, high=high)
+    if re.fullmatch(r"xmm\d+", t):
+        return Operand("xmm", 16, reg=int(t[3:]))
     if re.fullmatch(r"-?0x[0-9a-f]+|-?\d+", t):
         return Operand("imm", 0, value=int(t, 0))
     m = MEM.match(t)
@@ -156,10 +160,18 @@ def flags(kind, a, b, res, size):
     return f"fk = {kind}; fa = {a}; fb = {b}; fr = {res}; fsz = {size};"
 
 
-def lift_insn(va, mn, ops, next_va, labels):
+def lift_insn(va, mn, ops, next_va, labels, locked=False):
     o = [parse_operand(x, next_va) for x in split_ops(ops)] if ops and not mn.startswith("nop") else []
-    if mn == "rep stosb" or mn.startswith("rep ") or mn.startswith("lock "):
+    if mn in ("rep", "repne", "repe") or mn.startswith("rep ") or mn == "<unknown>":
         raise Unsupported(mn)
+    v = lift_vector(mn, o)
+    if v is not None:
+        return v
+    a = lift_atomic(mn, o, locked)
+    if a is not None:
+        return a
+    if locked:
+        raise Unsupported(f"lock {mn}")
     size = next((x.size for x in o if x.kind != "imm" and x.size), 8)
 
     def two():
@@ -293,6 +305,214 @@ def lift_insn(va, mn, ops, next_va, labels):
     raise Unsupported(mn)
 
 
+# ---- vector (SSE) --------------------------------------------------------------------------
+def xget(op, scalar=0):
+    """An operand as an xmm_t expression. Memory loads 16 bytes, or `scalar` bytes zero-extended."""
+    if op.kind == "xmm":
+        return f"x{op.reg}_"
+    if op.kind == "mem":
+        n = scalar or 16
+        return f"LDX({op.addr}, {n})"
+    if op.kind == "reg":                     # movd/movq/cvtsi2ss from a gpr
+        return f"XQ({read(op)})"
+    raise Unsupported("vector operand")
+
+
+def xset(op, expr):
+    if op.kind == "xmm":
+        return f"x{op.reg}_ = {expr};"
+    if op.kind == "mem":
+        return f"{{ xmm_t v_ = {expr}; memcpy((void *)(uintptr_t)({op.addr}), &v_, 16); }}"
+    raise Unsupported("vector destination")
+
+
+SCALAR = {"ss": ("f", 4, "float"), "sd": ("d", 8, "double")}
+PACKED = {"ps": ("f", 4), "pd": ("d", 2)}
+BITWISE = {"xorps": "^", "xorpd": "^", "pxor": "^", "andps": "&", "andpd": "&", "pand": "&",
+           "orps": "|", "orpd": "|", "por": "|"}
+
+
+def lift_vector(mn, o):
+    if mn in ("movaps", "movups", "movapd", "movupd", "movdqa", "movdqu"):
+        d, s_ = o
+        return xset(d, xget(s_))
+    if mn in ("movss", "movsd") and len(o) == 2 and (o[0].kind == "xmm" or o[1].kind == "xmm"):
+        lane, n, _ = SCALAR[mn[-2:]]
+        d, s_ = o
+        if d.kind == "mem":
+            return f"ST{n * 8}({d.addr}, x{s_.reg}_.{'u' if n == 4 else 'q'}[0]);"
+        if s_.kind == "mem":
+            return f"x{d.reg}_ = LDX({s_.addr}, {n});"
+        return f"x{d.reg}_.{'u' if n == 4 else 'q'}[0] = x{s_.reg}_.{'u' if n == 4 else 'q'}[0];"
+    if mn in ("movd", "movq"):
+        n = 4 if mn == "movd" else 8
+        d, s_ = o
+        if d.kind == "xmm":
+            if s_.kind == "xmm":
+                return f"x{d.reg}_ = XQ(x{s_.reg}_.q[0]);"
+            return f"x{d.reg}_ = {xget(s_, n) if s_.kind == 'mem' else f'XQ({read(s_, n)})'};"
+        lanes = f"x{s_.reg}_.{'u' if n == 4 else 'q'}[0]"
+        return f"ST{n * 8}({d.addr}, {lanes});" if d.kind == "mem" else write(d, lanes, n)
+    if mn in BITWISE:
+        d, s_ = o
+        op = BITWISE[mn]
+        return f"{{ xmm_t s_ = {xget(s_)}; x{d.reg}_.q[0] {op}= s_.q[0]; x{d.reg}_.q[1] {op}= s_.q[1]; }}"
+    if mn in ("andnps", "andnpd", "pandn"):
+        d, s_ = o
+        return f"{{ xmm_t s_ = {xget(s_)}; x{d.reg}_.q[0] = ~x{d.reg}_.q[0] & s_.q[0]; x{d.reg}_.q[1] = ~x{d.reg}_.q[1] & s_.q[1]; }}"
+    m = re.fullmatch(r"(add|sub|mul|div|min|max|sqrt)(ss|sd|ps|pd)", mn)
+    if m:
+        op, ty = m.groups()
+        d, s_ = o
+        if ty in SCALAR:
+            lane, n, ct = SCALAR[ty]
+            lanes = [0]
+        else:
+            lane, cnt = PACKED[ty]
+            n, ct, lanes = (4, "float", range(4)) if ty == "ps" else (8, "double", range(2))
+        src = xget(s_, n if ty in SCALAR else 0)
+        out = [f"{{ xmm_t s_ = {src};"]
+        for i in lanes:
+            a, b = f"x{d.reg}_.{lane}[{i}]", f"s_.{lane}[{i}]"
+            expr = {"add": f"{a} + {b}", "sub": f"{a} - {b}", "mul": f"{a} * {b}", "div": f"{a} / {b}",
+                    "min": f"({a} < {b}) ? {a} : {b}", "max": f"({a} > {b}) ? {a} : {b}",
+                    "sqrt": f"__builtin_sqrt{'f' if ct == 'float' else ''}({b})"}[op]
+            out.append(f"{a} = {expr};")
+        return " ".join(out) + " }"
+    if mn in ("comiss", "ucomiss", "comisd", "ucomisd"):
+        lane, n, _ = SCALAR[mn[-2:]]
+        d, s_ = o
+        return (f"{{ xmm_t s_ = {xget(s_, n)}; __typeof__(s_.{lane}[0]) a_ = x{d.reg}_.{lane}[0], b_ = s_.{lane}[0]; "
+                f"int un_ = a_ != a_ || b_ != b_; fk = FK_RAW; fb = un_ ? 7 : (a_ == b_) | ((a_ < b_) << 2); }}")
+    if mn == "unpcklps":
+        d, s_ = o
+        return f"{{ xmm_t a_ = x{d.reg}_, b_ = {xget(s_)}; x{d.reg}_.u[0] = a_.u[0]; x{d.reg}_.u[1] = b_.u[0]; x{d.reg}_.u[2] = a_.u[1]; x{d.reg}_.u[3] = b_.u[1]; }}"
+    if mn == "unpcklpd":
+        d, s_ = o
+        return f"{{ xmm_t b_ = {xget(s_)}; x{d.reg}_.q[1] = b_.q[0]; }}"
+    if mn == "unpckhpd":
+        d, s_ = o
+        return f"{{ xmm_t b_ = {xget(s_)}; x{d.reg}_.q[0] = x{d.reg}_.q[1]; x{d.reg}_.q[1] = b_.q[1]; }}"
+    if mn == "shufps":
+        d, s_, imm = o
+        k = imm.value
+        return (f"{{ xmm_t a_ = x{d.reg}_, b_ = {xget(s_)}; x{d.reg}_.u[0] = a_.u[{k & 3}]; x{d.reg}_.u[1] = a_.u[{(k >> 2) & 3}]; "
+                f"x{d.reg}_.u[2] = b_.u[{(k >> 4) & 3}]; x{d.reg}_.u[3] = b_.u[{(k >> 6) & 3}]; }}")
+    if mn == "pshufd":
+        d, s_, imm = o
+        k = imm.value
+        return "{ xmm_t a_ = " + xget(s_) + "; " + " ".join(f"x{d.reg}_.u[{i}] = a_.u[{(k >> (2 * i)) & 3}];" for i in range(4)) + " }"
+    if mn == "psrldq":
+        d, imm = o
+        n = min(imm.value, 16)
+        return f"{{ xmm_t a_ = x{d.reg}_; memset(&x{d.reg}_, 0, 16); memcpy(&x{d.reg}_, a_.b + {n}, {16 - n}); }}"
+    if mn == "pslldq":
+        d, imm = o
+        n = min(imm.value, 16)
+        return f"{{ xmm_t a_ = x{d.reg}_; memset(&x{d.reg}_, 0, 16); memcpy(x{d.reg}_.b + {n}, &a_, {16 - n}); }}"
+    if mn == "cvtdq2ps":
+        d, s_ = o
+        return "{ xmm_t a_ = " + xget(s_) + "; " + " ".join(f"x{d.reg}_.f[{i}] = (float)a_.i[{i}];" for i in range(4)) + " }"
+    if mn == "cvtdq2pd":
+        d, s_ = o
+        return f"{{ xmm_t a_ = {xget(s_, 8)}; x{d.reg}_.d[0] = (double)a_.i[0]; x{d.reg}_.d[1] = (double)a_.i[1]; }}"
+    if mn == "cvtpd2ps":
+        d, s_ = o
+        return f"{{ xmm_t a_ = {xget(s_)}; x{d.reg}_.f[0] = (float)a_.d[0]; x{d.reg}_.f[1] = (float)a_.d[1]; x{d.reg}_.q[1] = 0; }}"
+    if mn == "cvtps2pd":
+        d, s_ = o
+        return f"{{ xmm_t a_ = {xget(s_, 8)}; x{d.reg}_.d[0] = (double)a_.f[0]; x{d.reg}_.d[1] = (double)a_.f[1]; }}"
+    if mn == "cvtss2sd":
+        d, s_ = o
+        return f"{{ xmm_t a_ = {xget(s_, 4)}; x{d.reg}_.d[0] = (double)a_.f[0]; }}"
+    if mn == "cvtsd2ss":
+        d, s_ = o
+        return f"{{ xmm_t a_ = {xget(s_, 8)}; x{d.reg}_.f[0] = (float)a_.d[0]; }}"
+    if mn in ("cvtsi2ss", "cvtsi2sd"):
+        d, s_ = o
+        n = s_.size or 4
+        val = sext(read(s_, n), n) if n != 8 else read(s_, 8)
+        lane, ct = ("f", "float") if mn.endswith("ss") else ("d", "double")
+        return f"x{d.reg}_.{lane}[0] = ({ct})(int64_t)({val});"
+    if mn in ("cvttss2si", "cvttsd2si"):
+        d, s_ = o
+        lane, n = ("f", 4) if mn == "cvttss2si" else ("d", 8)
+        return write(d, f"cvtt_{d.size * 8}(({xget(s_, n)}).{lane}[0])")
+    if any(x.kind == "xmm" for x in o):
+        raise Unsupported(mn)
+    return None
+
+
+# ---- atomics, divide, multiply, bit tests -------------------------------------------------
+def lift_atomic(mn, o, locked):
+    if mn == "cmpxchg":
+        d, s_ = o
+        n = d.size
+        if d.kind != "mem":
+            raise Unsupported("cmpxchg to a register")
+        t = CTYPE[n]
+        return (f"{{ {t} exp_ = ({t})r0_, old_; old_ = exp_; "
+                f"int ok_ = __atomic_compare_exchange_n(({t} *)(uintptr_t)({d.addr}), &old_, ({t}){read(s_)}, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); "
+                f"(void)ok_; {write(parse_operand({1: 'al', 2: 'ax', 4: 'eax', 8: 'rax'}[n], 0), 'old_')} "
+                f"{flags('FK_SUB', '(uint64_t)exp_', '(uint64_t)old_', f'((uint64_t)exp_ - (uint64_t)old_) & {MASK[n]}', n)} }}")
+    if mn == "xadd":
+        d, s_ = o
+        n = d.size
+        t = CTYPE[n]
+        if d.kind != "mem":
+            raise Unsupported("xadd to a register")
+        return (f"{{ {t} b_ = ({t}){read(s_)}; {t} a_ = __atomic_fetch_add(({t} *)(uintptr_t)({d.addr}), b_, __ATOMIC_SEQ_CST); "
+                f"{write(s_, 'a_')} {flags('FK_ADD', '(uint64_t)a_', '(uint64_t)b_', f'((uint64_t)a_ + b_) & {MASK[n]}', n)} }}")
+    if mn == "xchg" and len(o) == 2 and "mem" in (o[0].kind, o[1].kind):
+        m_, r_ = (o[0], o[1]) if o[0].kind == "mem" else (o[1], o[0])
+        t = CTYPE[m_.size]
+        return f"{{ {t} old_ = __atomic_exchange_n(({t} *)(uintptr_t)({m_.addr}), ({t}){read(r_)}, __ATOMIC_SEQ_CST); {write(r_, 'old_')} }}"
+    if locked and mn in ("add", "sub", "and", "or", "xor", "inc", "dec") and o[0].kind == "mem":
+        d = o[0]
+        n, t = d.size, CTYPE[d.size]
+        b = "1" if mn in ("inc", "dec") else imm_for(o[1], n)
+        fn = {"add": "add", "inc": "add", "sub": "sub", "dec": "sub", "and": "and", "or": "or", "xor": "xor"}[mn]
+        op = {"add": "+", "sub": "-", "and": "&", "or": "|", "xor": "^"}[fn]
+        kind = {"add": "FK_ADD", "sub": "FK_SUB", "inc": "FK_INC", "dec": "FK_DEC"}.get(mn, "FK_LOGIC")
+        fb = "cf_" if mn in ("inc", "dec") else "b_"
+        return (f"{{ uint64_t cf_ = CC_B, b_ = {b}; uint64_t a_ = __atomic_fetch_{fn}(({t} *)(uintptr_t)({d.addr}), ({t})b_, __ATOMIC_SEQ_CST); "
+                f"(void)cf_; {flags(kind, 'a_', fb, f'(a_ {op} b_) & {MASK[n]}', n)} }}")
+    if mn in ("div", "idiv", "mul") or (mn == "imul" and len(o) == 1):
+        (s_,) = o
+        n = s_.size
+        bits = n * 8
+        if n == 1:
+            raise Unsupported(f"{mn} byte")
+        signed = mn in ("idiv", "imul")
+        lo, hi = (f"(r0_ & {MASK[n]})", f"(r2_ & {MASK[n]})")
+        wide = "__int128" if n == 8 else "int64_t"
+        uwide = "unsigned __int128" if n == 8 else "uint64_t"
+        st, ut = STYPE[n], CTYPE[n]
+        ra, rd = parse_operand({2: "ax", 4: "eax", 8: "rax"}[n], 0), parse_operand({2: "dx", 4: "edx", 8: "rdx"}[n], 0)
+        if mn in ("div", "idiv"):
+            if signed:
+                return (f"{{ {wide} num_ = ({wide})(((({uwide}){hi}) << {bits}) | {lo}); {st} den_ = ({st}){read(s_)}; "
+                        f"if (!den_) __builtin_trap(); {wide} q_ = num_ / den_, r_ = num_ % den_; "
+                        f"if (q_ != ({st})q_) __builtin_trap(); {write(ra, '(uint64_t)q_')} {write(rd, '(uint64_t)r_')} }}")
+            return (f"{{ {uwide} num_ = ((({uwide}){hi}) << {bits}) | {lo}; {ut} den_ = ({ut}){read(s_)}; "
+                    f"if (!den_) __builtin_trap(); {uwide} q_ = num_ / den_, r_ = num_ % den_; "
+                    f"if (q_ != ({ut})q_) __builtin_trap(); {write(ra, '(uint64_t)q_')} {write(rd, '(uint64_t)r_')} }}")
+        if signed:
+            return (f"{{ {wide} p_ = ({wide})({st}){lo} * ({wide})({st}){read(s_)}; {write(ra, '(uint64_t)p_')} "
+                    f"{write(rd, f'(uint64_t)(p_ >> {bits})')} uint64_t o_ = p_ != ({st})p_; {flags('FK_MUL', '0', 'o_', '(uint64_t)p_', n)} }}")
+        return (f"{{ {uwide} p_ = ({uwide}){lo} * ({uwide})({ut}){read(s_)}; {write(ra, '(uint64_t)p_')} "
+                f"{write(rd, f'(uint64_t)(p_ >> {bits})')} uint64_t o_ = (p_ >> {bits}) != 0; {flags('FK_MUL', '0', 'o_', '(uint64_t)p_', n)} }}")
+    if mn in ("bts", "btr", "btc"):
+        d, s_ = o
+        if d.kind == "mem" and s_.kind != "imm":
+            raise Unsupported(f"{mn} memory with a register bit index")
+        n = d.size
+        bit = f"({read(s_, n) if s_.kind != 'imm' else s_.value} & {n * 8 - 1})"
+        newv = {"bts": "a_ | m_", "btr": "a_ & ~m_", "btc": "a_ ^ m_"}[mn]
+        return f"{{ uint64_t a_ = {read(d)}, m_ = 1ull << {bit}; uint64_t c_ = (a_ & m_) != 0; {write(d, newv)} fk = FK_CF; fb = c_; }}"
+    return None
+
+
 def split_ops(ops):
     out, depth, cur = [], 0, ""
     for ch in ops:
@@ -357,9 +577,18 @@ def lift_function(dll, start, end, insns=None):
             if t:
                 targets.add(int(t.group(1), 16))
     body = []
+    locked = False
     for k, (va, mn, ops) in enumerate(insns):
         next_va = insns[k + 1][0] if k + 1 < len(insns) else end
-        stmt = lift_insn(va, mn, ops, next_va, labels)
+        if mn == "lock":                     # objdump prints the prefix as its own line
+            if va in targets:
+                body.append(f"  L_{va:x}: ;")
+            locked = True
+            continue
+        stmt = lift_insn(va, mn, ops, next_va, labels, locked)
+        if locked and va in targets:
+            raise Unsupported("jump into a locked instruction")
+        locked = False
         label = f"L_{va:x}: ;" if va in targets else ""
         body.append(f"  {label}{stmt}  // {mn} {ops}".rstrip())
     last = insns[-1][1]
@@ -368,9 +597,11 @@ def lift_function(dll, start, end, insns=None):
     elif last not in ("ret", "jmp", "int3"):
         raise Unsupported("falls off the end")
     regs = ", ".join(f"r{i}_ = c->gpr[{i}]" for i in range(16))
-    store = " ".join(f"c->gpr[{i}] = r{i}_;" for i in range(16))
+    store = SPILL
+    xmm = "; ".join(f"memcpy(&x{i}_, c->xmm[{i}], 16)" for i in range(16))
     return (f"void f_{start:x}(cpu_t *c) {{\n"
             f"  uint64_t {regs};\n"
+            f"  xmm_t {', '.join(f'x{i}_' for i in range(16))}; {xmm};\n"
             f"  int fk = FK_LOGIC, fsz = 8; uint64_t fa = 0, fb = 0, fr = 0;\n"
             + "\n".join(body) +
             f"\nout:\n  {store}\n  (void)fk; (void)fsz; (void)fa; (void)fb; (void)fr;\n}}\n")

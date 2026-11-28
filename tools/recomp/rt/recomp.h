@@ -15,6 +15,15 @@ typedef struct cpu {
 
 typedef void (*lifted_fn)(cpu_t *);
 
+// An xmm register in lifted code.
+typedef union { uint8_t b[16]; float f[4]; double d[2]; uint32_t u[4]; int32_t i[4]; uint64_t q[2]; } xmm_t;
+// Loads n bytes (4, 8 or 16) into the low end of an otherwise zero register.
+static inline xmm_t LDX(uint64_t a, int n) { xmm_t v = {{0}}; memcpy(&v, (const void *)(uintptr_t)a, n); return v; }
+static inline xmm_t XQ(uint64_t q) { xmm_t v = {{0}}; v.q[0] = q; return v; }
+// cvttss2si / cvttsd2si: out of range and NaN give the "integer indefinite" value.
+static inline uint64_t cvtt_32(double v) { return (v != v || v >= 2147483648.0 || v < -2147483648.0) ? 0x80000000u : (uint32_t)(int32_t)v; }
+static inline uint64_t cvtt_64(double v) { return (v != v || v >= 9223372036854775808.0 || v < -9223372036854775808.0) ? 0x8000000000000000ull : (uint64_t)(int64_t)v; }
+
 // ---- memory -------------------------------------------------------------------------------
 #define LD8(a)  (*(const uint8_t *)(uintptr_t)(a))
 #define LD16(a) ({ uint16_t _v; memcpy(&_v, (const void *)(uintptr_t)(a), 2); _v; })
@@ -28,17 +37,20 @@ typedef void (*lifted_fn)(cpu_t *);
 // ---- lazy flags -----------------------------------------------------------------------------
 // The lifter records the last flag-setting operation in locals (kind, operands, result, size);
 // clang folds the kind away, so `cmp a, b` + `jb` ends up as a plain `a < b`.
-enum { FK_ADD, FK_SUB, FK_LOGIC, FK_INC, FK_DEC, FK_SHL, FK_SHR, FK_SAR, FK_NEG, FK_MUL, FK_CF };
+// FK_RAW: flags given directly in b (bit 0 ZF, 1 PF, 2 CF; SF = OF = 0), as comiss sets them.
+enum { FK_ADD, FK_SUB, FK_LOGIC, FK_INC, FK_DEC, FK_SHL, FK_SHR, FK_SAR, FK_NEG, FK_MUL, FK_CF, FK_RAW };
 
 static inline uint64_t fmask(int sz) { return sz == 8 ? ~0ull : (1ull << (sz * 8)) - 1; }
 static inline int fsign(uint64_t v, int sz) { return (int)((v >> (sz * 8 - 1)) & 1); }
 
 static inline int f_zf(int k, uint64_t a, uint64_t b, uint64_t r, int sz) {
-    (void)k; (void)a; (void)b;
+    (void)a;
+    if (k == FK_RAW) return (int)(b & 1);
     return (r & fmask(sz)) == 0;
 }
 static inline int f_sf(int k, uint64_t a, uint64_t b, uint64_t r, int sz) {
-    (void)k; (void)a; (void)b;
+    (void)a; (void)b;
+    if (k == FK_RAW) return 0;
     return fsign(r, sz);
 }
 // For INC/DEC (which keep CF) the lifter passes the carry to keep in b.
@@ -52,6 +64,7 @@ static inline int f_cf(int k, uint64_t a, uint64_t b, uint64_t r, int sz) {
     case FK_SHL: return b ? (int)((a >> (sz * 8 - b)) & 1) : 0;
     case FK_SHR: case FK_SAR: return b ? (int)((a >> (b - 1)) & 1) : 0;
     case FK_MUL: return (int)b;              // the lifter computes overflow for imul
+    case FK_RAW: return (int)((b >> 2) & 1);
     default: return 0;
     }
 }
@@ -69,7 +82,8 @@ static inline int f_of(int k, uint64_t a, uint64_t b, uint64_t r, int sz) {
     }
 }
 static inline int f_pf(int k, uint64_t a, uint64_t b, uint64_t r, int sz) {
-    (void)k; (void)a; (void)b; (void)sz;
+    (void)a; (void)sz;
+    if (k == FK_RAW) return (int)((b >> 1) & 1);
     return !(__builtin_popcount((unsigned)(r & 0xff)) & 1);
 }
 
