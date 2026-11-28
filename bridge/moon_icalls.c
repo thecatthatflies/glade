@@ -768,6 +768,7 @@ void wisps_rtdump_tick(int frame);        // rtdump.c
 void wisps_mtl_trace_frame(int on);       // mtltrace.m
 void wisps_keys_tick(int frame);          // keys.m
 static const char *obj_name(void *o, char *buf, size_t n);
+static void no_cull_forget_all(void);
 static int g_frame;                        // frames seen by frame_timings_capture
 static WINAPI void frame_timings_capture(void) {
     static int parsed, frames[64], nframes;
@@ -788,6 +789,7 @@ static WINAPI void frame_timings_capture(void) {
         fprintf(stderr, "[moon] frame %d: IsFormatSupported(R32_UInt, Render) = %d\n", frame, fs(37, 3));
     }
     g_frame = ++frame;
+    no_cull_forget_all();
     const char *setg = getenv("WISPS_SET_GLOBAL");     // "name=x,y,z,w;...": debugging, force shader globals
     if (setg) {
         MAC(set_vec, void (*)(int, float *), "Shader::SetGlobalVectorImpl_Injected");
@@ -891,13 +893,17 @@ static WINAPI bool ov_get_cull_params(void *camera, bool stereo, uint8_t *moon, 
 static struct { void *main, *all; int32_t mask; } no_cull_pairs[8];
 static int no_cull_next;
 static void no_cull_note(void *main, void *all, int32_t mask) {
+    for (int i = 0; i < 8; i++)               // a new result at an old address: forget the old pairing
+        if (no_cull_pairs[i].main == main) no_cull_pairs[i].main = no_cull_pairs[i].all = NULL;
     if (!all) return;
     no_cull_pairs[no_cull_next].main = main;
     no_cull_pairs[no_cull_next].all = all;
     no_cull_pairs[no_cull_next].mask = mask;
     no_cull_next = (no_cull_next + 1) % 8;
 }
+static void no_cull_forget_all(void) { memset(no_cull_pairs, 0, sizeof no_cull_pairs); }   // cull results live one frame
 static void *no_cull_for(void *main, int32_t layers) {
+    if (!main) return NULL;
     for (int i = 0; i < 8; i++)
         if (no_cull_pairs[i].main == main && !(layers & ~no_cull_pairs[i].mask)) return no_cull_pairs[i].all;
     return NULL;
