@@ -765,6 +765,8 @@ void moon_register_icalls(void (WINAPI *add)(const char *, void *)) {
 // can be hidden by Stage Manager or another Space; a screenshot from outside can't see it.
 void wisps_watch_tick(int frame);         // watch.c
 void wisps_rtdump_tick(int frame);        // rtdump.c
+void wisps_mtl_trace_frame(int on);       // mtltrace.m
+static const char *obj_name(void *o, char *buf, size_t n);
 static int g_frame;                        // frames seen by frame_timings_capture
 static WINAPI void frame_timings_capture(void) {
     static int parsed, frames[64], nframes;
@@ -801,8 +803,31 @@ static WINAPI void frame_timings_capture(void) {
             set_vec(prop_id(string_new(e)), v);
         }
     }
+    const char *white = getenv("WISPS_WHITE_MAINTEX");  // "renderer,...": debugging, give their materials a white _MainTex
+    if (white && frame % 30 == 0) {
+        MAC(find_all, void *(*)(void *), "Object::FindObjectsOfType");
+        MAC(get_go, void *(*)(void *), "Component::get_gameObject");
+        MAC(r_mat, void *(*)(void *), "Renderer::GetSharedMaterial");
+        MAC(set_tex, void (*)(void *, int, void *), "Material::SetTextureImpl");
+        MAC(white_tex, void *(*)(void), "Texture2D::get_whiteTexture");
+        MAC(prop_id, int (*)(void *), "Shader::PropertyToID");
+        DLL(string_new, void *(WINAPI *)(const char *), "il2cpp_string_new");
+        uint8_t *arr = find_all(renderer_type());
+        size_t len = arr ? *(size_t *)(arr + 24) : 0;
+        for (size_t i = 0; i < len; i++) {
+            void *r = *(void **)(arr + 32 + 8 * i);
+            char nm[96];
+            obj_name(get_go(r), nm, sizeof nm);
+            if (!strstr(white, nm)) continue;
+            void *mat = r_mat(r);
+            if (mat) set_tex(mat, prop_id(string_new("_MainTex")), white_tex());
+        }
+    }
     wisps_watch_tick(frame);
     wisps_rtdump_tick(frame);
+    static int mtl_frame = -1;
+    if (mtl_frame == -1) mtl_frame = getenv("WISPS_MTL_TRACE") ? atoi(getenv("WISPS_MTL_TRACE")) : 0;
+    if (mtl_frame > 0) wisps_mtl_trace_frame(frame == mtl_frame);
     if (frame % 120 == 0 && getenv("WISPS_FPS")) {          // frame rate, every 120 frames
         static struct timespec last;
         struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
@@ -990,6 +1015,23 @@ static WINAPI void tr_cb_set_gvec(void *cb, int id, float *v) {   // CommandBuff
         DLL(string_new, void *(WINAPI *)(const char *), "il2cpp_string_new");
         layered = prop_id(string_new("_LayeredRender"));
     }
+    const char *force = getenv("WISPS_CB_SET_GLOBAL");   // "name=x,y,z,w;...": debugging, replace these values
+    float forced[4];
+    if (force) {
+        MAC(prop_id, int (*)(void *), "Shader::PropertyToID");
+        DLL(string_new, void *(WINAPI *)(const char *), "il2cpp_string_new");
+        char list[1024]; snprintf(list, sizeof list, "%s", force);
+        char *save = NULL;
+        for (char *e = strtok_r(list, ";", &save); e; e = strtok_r(NULL, ";", &save)) {
+            char *eq = strchr(e, '=');
+            if (!eq) continue;
+            *eq = 0;
+            if (prop_id(string_new(e)) != id) continue;
+            memset(forced, 0, sizeof forced);
+            sscanf(eq + 1, "%f,%f,%f,%f", &forced[0], &forced[1], &forced[2], &forced[3]);
+            v = forced;
+        }
+    }
     if (tracing() && id == layered)
         fprintf(stderr, "[trace %d] cb.SetGlobalVector _LayeredRender (%g %g %g %g)\n", g_frame, v[0], v[1], v[2], v[3]);
     real_cb_set_gvec(cb, id, v);
@@ -1126,6 +1168,11 @@ static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *
                             gvec(prop_id(string_new(g[k])), c);
                             fprintf(stderr, "[trace %d]   global %s (%g %g %g %g)\n", g_frame, g[k], c[0], c[1], c[2], c[3]);
                         }
+                        float (*gflt)(int) = (float (*)(int))bridge_mac_icall("UnityEngine.Shader::GetGlobalFloatImpl");
+                        static const char *const gf[] = {"_GlobalDebugScale", "_GameTime"};
+                        for (int k = 0; gflt && k < 2; k++)
+                            fprintf(stderr, "[trace %d]   global %s %g\n", g_frame, gf[k], gflt(prop_id(string_new(gf[k]))));
+                        if (!gflt) fprintf(stderr, "[trace %d]   no global float getter\n", g_frame);
                     } else if (!gvec) fprintf(stderr, "[trace %d]   no global vector getter\n", g_frame);
                 } else fprintf(stderr, "[trace %d]   no material\n", g_frame);
                 if (!go_active(go)) {                  // which ancestor is switched off
@@ -1215,7 +1262,7 @@ static WINAPI void ov_rt_create(void *rt) {
     real_rt_create(rt);
 }
 #define TRACE_WRAP(n, real, fn) \
-    if ((getenv("WISPS_TRACE_FRAME") || getenv("WISPS_SKIP_PASS") || getenv("WISPS_SHOW_RT") || getenv("WISPS_DRAW_ALL") || getenv("WISPS_NO_SRP_BATCHER") || getenv("WISPS_OVERRIDE_SHADER")) && !strcmp(name, n)) { real = mac_fn; return (void *)fn; }
+    if ((getenv("WISPS_TRACE_FRAME") || getenv("WISPS_SKIP_PASS") || getenv("WISPS_SHOW_RT") || getenv("WISPS_DRAW_ALL") || getenv("WISPS_NO_SRP_BATCHER") || getenv("WISPS_OVERRIDE_SHADER") || getenv("WISPS_CB_SET_GLOBAL")) && !strcmp(name, n)) { real = mac_fn; return (void *)fn; }
 static float (*real_get_dt)(void);
 static WINAPI float tr_get_dt(void) {         // debugging: WISPS_TRACE_DT logs Time.deltaTime as the game sees it
     static int n;
