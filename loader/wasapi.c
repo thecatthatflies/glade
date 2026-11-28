@@ -47,7 +47,13 @@ static const GUID PKEY_Device_FriendlyName = {0xA45C254E, 0xDF1C, 0x4EFD, {0x80,
 static const GUID PKEY_AudioEngine_DeviceFormat = {0xF19F064D, 0x082C, 0x4E27, {0xBC, 0x73, 0x68, 0x82, 0xA1, 0xBB, 0x8E, 0x4C}};
 
 static int tracing(void) { static int t = -1; if (t < 0) t = getenv("WISPS_TRACE_AUDIO") != NULL; return t; }
-#define TRACE(...) do { if (tracing()) fprintf(stderr, "[wasapi] " __VA_ARGS__); } while (0)
+#include "pe.h"
+const pe_image *plugins_module_for(uint64_t addr);   // plugins.c
+static uint64_t caller_va(void *ra) {                 // a return address as the DLL's own address
+    const pe_image *m = plugins_module_for((uint64_t)ra);
+    return m ? (uint64_t)ra - (uint64_t)m->base + m->preferred : (uint64_t)ra;
+}
+#define TRACE(...) do { if (tracing()) { fprintf(stderr, "[wasapi] from %#llx: ", (unsigned long long)caller_va(__builtin_return_address(0))); fprintf(stderr, __VA_ARGS__); } } while (0)
 static int guid_eq(const GUID *a, const GUID *b) { return !memcmp(a, b, sizeof *a); }
 static void log_guid(const char *what, const GUID *g) {
     fprintf(stderr, "[wasapi] %s {%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}\n", what, g->a, g->b, g->c, g->d[0], g->d[1],

@@ -119,7 +119,7 @@ static void trace_path(const char *what, const WCHAR *w) {   // WISPS_TRACE_FILE
     if (!on || !w) return;
     char m[PATH_MAX];
     win_path_to_mac(w, m, sizeof m);
-    if (strstr(m, "/Contents/Resources/Data/")) return;     // the game's own data: too many
+    if (strstr(m, "/Contents/Resources/Data/") && !strstr(m, "SoundBanks")) return;   // the game's own data: too many (banks shown)
     fprintf(stderr, "[files] %s %s\n", what, m);
 }
 WINAPI void *s_CreateFileW(const WCHAR *name, DWORD access, DWORD share, void *sa, DWORD disp, DWORD flags, void *tmpl) {

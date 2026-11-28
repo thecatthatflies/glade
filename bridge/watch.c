@@ -7,7 +7,8 @@
 //           @*Class.field / @*Ns.Class:field   every live object of the type, one line each, by name
 //                                          type (found with Object.FindObjectsOfType)
 //           float:Time::get_deltaTime      a no-argument engine getter returning float
-//   A field may be indexed: Actions[3] (List<T> or array element); $name prints a Unity object's name.
+//   A field may be indexed: Actions[3] (List<T> or array element); $name prints a Unity object's name, $class its class,
+//   $pos a Component's world position.
 //   Class may carry a namespace ("Grdk.Wrapper"). Values print by type: bools, integers (enums
 //   too), floats, strings, object pointers with their class name.
 // Called once a frame on the main thread (moon_icalls.c's per-frame hook).
@@ -99,6 +100,16 @@ static void follow(Il2CppObject *obj, const char *path, char *out, size_t n) {
     for (int i = 0; i < np; i++) {
         if (!obj) { snprintf(out, n, "null before .%s", parts[i]); return; }
         if (!strcmp(parts[i], "$name")) { object_name(obj, out, n); return; }   // the object's Unity name
+        if (!strcmp(parts[i], "$pos")) {                 // a Component's world position
+            void *(*get_tr)(void *) = bridge_mac_icall("UnityEngine.Component::get_transform");
+            void (*get_pos)(void *, float *) = bridge_mac_icall("UnityEngine.Transform::get_position_Injected");
+            float v[3] = {0};
+            void *t = get_tr ? get_tr(obj) : NULL;
+            if (t && get_pos) get_pos(t, v);
+            snprintf(out, n, "(%.2f %.2f %.2f)", v[0], v[1], v[2]);
+            return;
+        }
+        if (!strcmp(parts[i], "$class")) { snprintf(out, n, "%s", il2cpp_class_get_name(il2cpp_object_get_class(obj))); return; }
         int index = -1;                      // "field[n]": element n of a List<T> or array field
         char *br = strchr(parts[i], '[');
         if (br) { index = atoi(br + 1); *br = 0; }
@@ -173,7 +184,41 @@ static void watch_entry(const char *e, char *out, size_t n) {
     follow(*(Il2CppObject **)v, dot + 1, out, n);
 }
 
+// WISPS_INVOKE="<frame>:<Class>:<staticField>[.field...]:<Method>": debugging, call a method that
+// takes no arguments on the object reached, at that frame (e.g. a save).
+Il2CppObject *il2cpp_runtime_invoke(const MethodInfo *method, void *obj, void **params, Il2CppException **exc);
+const MethodInfo *il2cpp_class_get_method_from_name(Il2CppClass *klass, const char *name, int argsCount);
+static void invoke_tick(int frame) {
+    const char *spec = getenv("WISPS_INVOKE");
+    if (!spec || atoi(spec) != frame) return;
+    char buf[512]; snprintf(buf, sizeof buf, "%s", strchr(spec, ':') ? strchr(spec, ':') + 1 : "");
+    char *method = strrchr(buf, ':');
+    if (!method) return;
+    *method++ = 0;
+    char *colon = strchr(buf, ':');
+    if (!colon) return;
+    *colon = 0;
+    Il2CppClass *k = find_class(buf);
+    if (!k) { fprintf(stderr, "[invoke] no class %s\n", buf); return; }
+    char *save = NULL, *f = strtok_r(colon + 1, ".", &save);
+    FieldInfo *fi = f ? il2cpp_class_get_field_from_name(k, f) : NULL;
+    if (!fi) { fprintf(stderr, "[invoke] no static %s\n", f ? f : ""); return; }
+    Il2CppObject *obj = NULL;
+    il2cpp_field_static_get_value(fi, &obj);
+    for (f = strtok_r(NULL, ".", &save); f && obj; f = strtok_r(NULL, ".", &save)) {
+        FieldInfo *g = il2cpp_class_get_field_from_name(il2cpp_object_get_class(obj), f);
+        obj = g ? *(Il2CppObject **)((uint8_t *)obj + il2cpp_field_get_offset(g)) : NULL;
+    }
+    if (!obj) { fprintf(stderr, "[invoke] null object\n"); return; }
+    const MethodInfo *m = il2cpp_class_get_method_from_name(il2cpp_object_get_class(obj), method, 0);
+    if (!m) { fprintf(stderr, "[invoke] no method %s on %s\n", method, il2cpp_class_get_name(il2cpp_object_get_class(obj))); return; }
+    Il2CppException *exc = NULL;
+    il2cpp_runtime_invoke(m, obj, NULL, &exc);
+    fprintf(stderr, "[invoke] frame %d: %s.%s()%s\n", frame, il2cpp_class_get_name(il2cpp_object_get_class(obj)), method, exc ? " threw" : "");
+}
+
 void wisps_watch_tick(int frame) {
+    invoke_tick(frame);
     static const char *spec;
     static int every = -1;
     if (every < 0) {

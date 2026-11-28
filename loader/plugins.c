@@ -146,6 +146,33 @@ static const WCHAR *rooted(const WCHAR *p, WCHAR *buf, size_t n) {
 static WINAPI int set_base_path(const WCHAR *p) { WCHAR b[1024]; return real_set_base_path(rooted(p, b, 1024)); }
 static WINAPI int add_base_path(const WCHAR *p) { WCHAR b[1024]; return real_add_base_path(rooted(p, b, 1024)); }
 static WINAPI int set_decoded_bank_path(const WCHAR *p) { WCHAR b[1024]; return real_set_decoded_bank_path(rooted(p, b, 1024)); }
+// The game asks for an audio device shareset built on Windows Sonic (MSSpatial.dll, which does
+// not exist on macOS), so Wwise created no output at all. Shareset 0 is Wwise's default system
+// sink, which on Windows goes through WASAPI (wasapi.c).
+typedef void (WINAPI *set_u32_fn)(void *, uint32_t);
+static set_u32_fn real_set_shareset;
+static WINAPI void set_shareset(void *settings, uint32_t id) {
+    if (getenv("WISPS_TRACE_PLUGINS")) fprintf(stderr, "[plugins] Wwise audioDeviceShareset %#x -> 0 (default sink)\n", id);
+    real_set_shareset(settings, 0);
+}
+// WISPS_TRACE_WWISE: Wwise's own error messages (the game's logger only reports some of them).
+typedef void (WINAPI *logger_fn)(const char *);
+typedef void (WINAPI *set_logger_fn)(logger_fn);
+static logger_fn game_logger;
+static set_logger_fn real_set_logger;
+static WINAPI void wwise_log(const char *msg) {
+    if (msg) {
+        char out[512]; size_t k = 0;
+        if (msg[0] && !msg[1]) {                 // UTF-16 after all
+            const uint16_t *w = (const uint16_t *)msg;
+            for (; w[k] && k + 1 < sizeof out; k++) out[k] = w[k] < 128 ? (char)w[k] : '?';
+        } else for (; msg[k] && k + 1 < sizeof out; k++) out[k] = msg[k];
+        out[k] = 0;
+        fprintf(stderr, "[wwise] %s\n", out);
+    }
+    if (game_logger) game_logger(msg);
+}
+static WINAPI void set_logger(logger_fn f) { game_logger = f; real_set_logger(f ? wwise_log : NULL); }
 // Diagnostics (WISPS_TRACE_PLUGINS): the output API the game asks for and what Init returns.
 typedef void (WINAPI *set_api_fn)(void *, int);
 typedef int (WINAPI *init_fn)(void *);
@@ -170,6 +197,8 @@ void *plugins_export(void *mod, const char *name, int *is_plugin) {
     if (!strcmp(name, "CSharp_SetBasePath")) { real_set_base_path = fn; return (void *)set_base_path; }
     if (!strcmp(name, "CSharp_AddBasePath")) { real_add_base_path = fn; return (void *)add_base_path; }
     if (!strcmp(name, "CSharp_SetDecodedBankPath")) { real_set_decoded_bank_path = fn; return (void *)set_decoded_bank_path; }
+    if (getenv("WISPS_TRACE_WWISE") && !strcmp(name, "CSharp_SetErrorLogger__SWIG_0")) { real_set_logger = fn; return (void *)set_logger; }
+    if (!strcmp(name, "CSharp_AkOutputSettings_audioDeviceShareset_set")) { real_set_shareset = fn; return (void *)set_shareset; }
     if (getenv("WISPS_TRACE_PLUGINS") && !strcmp(name, "CSharp_AkPlatformInitSettings_eAudioAPI_set")) { real_set_api = fn; return (void *)set_api; }
     if (getenv("WISPS_TRACE_PLUGINS") && !strcmp(name, "CSharp_Init")) { real_init = fn; return (void *)wwise_init; }
     return fn;
