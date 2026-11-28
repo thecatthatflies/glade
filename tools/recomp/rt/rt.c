@@ -72,6 +72,13 @@ lifted_fn rt_lookup(uint64_t va) {
 
 void rt_call(cpu_t *c, uint64_t target) {
     lifted_fn f = rt_lookup(target);
+    static int trace = -1;
+    if (trace < 0) trace = getenv("GLADE_RT_TRACE") ? atoi(getenv("GLADE_RT_TRACE")) : 0;
+    if (trace > 0) {                         // debugging: the first GLADE_RT_TRACE calls out of lifted code
+        trace--;
+        fprintf(stderr, "[rt] call %#llx (%s), return address %#llx, rsp %#llx\n", (unsigned long long)target,
+                f ? "lifted" : "original", (unsigned long long)LD64(c->gpr[RSP]), (unsigned long long)c->gpr[RSP]);
+    }
     if (f) { f(c); return; }
     // Original code: drop the return address the lifted caller pushed; the real `call` in
     // call_native pushes its own into the same slot, so the callee sees the same stack. Put the

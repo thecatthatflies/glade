@@ -308,8 +308,12 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
             # The callee returns for us.
             return f"{{ uint64_t t_ = {read(o[0], 8)}; {SPILL} rt_call(c, t_); {RELOAD} goto out; }}"
         target = int(t.group(1), 16)
-        if target not in labels and FUNC[0] <= target < FUNC[1]:
+        if target not in labels and any(a <= target < b for a, b in FUNC):
             raise Unsupported(f"jump to {target:#x}, between decoded instructions (data in the code?)")
+        if target not in labels and ENTRIES[0] and target not in ENTRIES[0]:
+            # Not a function's entry: code that continues this function's frame (MSVC shares and
+            # splits code), not a tail call. Running it through rt_call would break the frame.
+            raise Unsupported(f"jump to {target:#x}, inside other code")
         if target not in labels:                 # a tail call to another function
             tail = f"{{ {SPILL} rt_call(c, 0x{target:x}ull); {RELOAD} goto out; }}"
             return tail if mn == "jmp" else f"if (CC_{CONDS[mn[1:]]}) {tail}"
@@ -575,7 +579,41 @@ def disassemble_all(dll, pe, sections=(".text", "il2cpp")):
 
 
 SWITCHES = {}       # va of a `jmp reg` -> the targets of its jump table (set per function)
-FUNC = [0, 0]       # the function being lifted: [start, end)
+ENTRIES = [set()]   # starts of whole functions (empty: unknown, every outside jump is a tail call)
+FUNC = []           # the function being lifted: its [start, end) ranges (the primary piece first)
+PDATA = {}          # id(pe) -> (entries, pieces): see pdata_info
+
+
+def pdata_info(pe):
+    """MSVC splits some functions into several .pdata pieces; a later piece's unwind info has
+    UNW_FLAG_CHAININFO and points back at the previous one. Returns (entries, pieces): the starts
+    of whole functions (pieces that chain to nothing), and for each of those that has more pieces,
+    their [start, end) ranges."""
+    if id(pe) in PDATA:
+        return PDATA[id(pe)]
+    import struct
+    opt = struct.unpack_from("<I", pe.d, 0x3C)[0] + 24
+    rva, size = struct.unpack_from("<II", pe.d, opt + 112 + 8 * 3)
+    parent, ends = {}, {}
+    for i in range(size // 12):
+        b, e, u = struct.unpack_from("<III", pe.d, pe.rva_to_off(rva) + 12 * i)
+        ends[b] = e
+        off = pe.rva_to_off(u & ~1)
+        if (pe.d[off] >> 3) & 4:                                   # UNW_FLAG_CHAININFO
+            parent[b] = struct.unpack_from("<I", pe.d, off + 4 + ((pe.d[off + 2] + 1) & ~1) * 2)[0]
+
+    def root(x):
+        for _ in range(64):
+            if x not in parent:
+                return x
+            x = parent[x]
+        return x
+    pieces = {}
+    for b in parent:
+        pieces.setdefault(pe.base + root(b), []).append((pe.base + b, pe.base + ends[b]))
+    entries = {pe.base + b for b in ends if b not in parent}
+    PDATA[id(pe)] = (entries, pieces)
+    return PDATA[id(pe)]
 TABLE_LOAD = re.compile(r"^(e\w+|r\w+d), dword ptr \[(\w+) \+ 4\*(\w+) \+ (0x[0-9a-f]+)\]$")
 
 
@@ -607,7 +645,7 @@ def find_switches(insns, pe, start, end):
             continue
         import struct
         targets = [pe.base + struct.unpack_from("<I", pe.d, table + 4 * i)[0] for i in range(bound + 1)]
-        if all(start <= x < end for x in targets):
+        if all(any(a <= x < b for a, b in FUNC) or start <= x < end for x in targets):
             out[va] = targets
     return out
 
@@ -620,12 +658,32 @@ def lift_function(dll, start, end, insns=None, pe=None):
     if insns is None or not insns or insns[0][0] != start:
         insns = disassemble(dll, start, end)
     insns = list(insns)
+    ranges = [(start, end)]
+    entries = set()
+    if pe is not None:
+        entries, pieces = pdata_info(pe)
+        if start not in entries:
+            raise Unsupported("a later piece of another function (lifted with it)")
+        # The function's other pieces, lifted into the same C function: jumps between them are
+        # gotos. A piece that starts where the previous one ends is reached by falling through.
+        for ps, pend in sorted(pieces.get(start, [])):
+            ranges.append((ps, pend))
+            insns += disassemble(dll, ps, pend)
+        insns.sort()
     while insns and insns[-1][1] == "int3":
         insns.pop()
     if not insns:
         raise Unsupported("empty")
     labels = {va for va, _, _ in insns}
-    FUNC[:] = [start, end]
+    FUNC[:] = sorted(ranges)
+    ENTRIES[0] = entries
+    for (a0, a1), (b0, _) in zip(FUNC, FUNC[1:]):              # a piece must end in a jump or return,
+        if a1 != b0:                                            # unless the next one follows it directly
+            last = [x for x in insns if a0 <= x[0] < a1]
+            while last and last[-1][1] == "int3":
+                last.pop()
+            if last and last[-1][1] not in ("ret", "jmp", "int3", "call"):
+                raise Unsupported("a piece falls off its end")
     SWITCHES.clear()
     SWITCHES.update(find_switches(insns, pe, start, end))
     targets = {x for ts in SWITCHES.values() for x in ts}
