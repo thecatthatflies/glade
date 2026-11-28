@@ -95,24 +95,26 @@ def main():
             os.remove(os.path.join(out, old))
 
     # One streaming pass: each wanted function is lifted as soon as the sweep leaves it and written
-    # into chunk files of CHUNK functions, compiled in parallel below.
-    CHUNK = 2500
+    # into chunk files of about CHUNK_BYTES of C, compiled in parallel below. By size, not by count:
+    # functions vary a lot, and a 100 MB file needs several GB of memory in clang at -O1; ~12 MB
+    # pieces peak around 2 GB.
+    CHUNK_BYTES = 12 << 20
     lifted, patch, chunk_files = [], [], []
-    state = {"f": None, "n": 0}
+    state = {"f": None, "size": 0}
 
     def emit(start, ins):
         try:
             code = lift.lift_function(a.dll, start, bounds[start], ins, pe)
         except lift.Unsupported:
             return
-        if state["f"] is None or state["n"] == CHUNK:
+        if state["f"] is None or state["size"] >= CHUNK_BYTES:
             if state["f"]:
                 state["f"].close()
             chunk_files.append(os.path.join(out, f"lifted_{len(chunk_files):03d}.c"))
-            state["f"], state["n"] = open(chunk_files[-1], "w"), 0
+            state["f"], state["size"] = open(chunk_files[-1], "w"), 0
             state["f"].write('#include "recomp.h"\n')
         state["f"].write(code)
-        state["n"] += 1
+        state["size"] += len(code)
         lifted.append(start)
         if patchable(start, ins or lift.disassemble(a.dll, start, bounds[start]), entries):
             patch.append(start)
