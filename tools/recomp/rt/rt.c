@@ -82,8 +82,11 @@ lifted_fn rt_lookup(uint64_t va) {
 
 void rt_call(cpu_t *c, uint64_t target) {
     lifted_fn f = rt_lookup(target);
-    static int trace = -1;
+    // Read once: getenv takes libc's environment lock, and the garbage collector suspends threads
+    // wherever they are; a thread suspended inside getenv would block every other caller here.
+    static int trace = -1, check = -1;
     if (trace < 0) trace = getenv("GLADE_RT_TRACE") ? atoi(getenv("GLADE_RT_TRACE")) : 0;
+    if (check < 0) check = getenv("GLADE_RT_CHECK") != NULL;
     if (trace > 0) {                         // debugging: the first GLADE_RT_TRACE calls out of lifted code
         trace--;
         fprintf(stderr, "[rt] call %#llx (%s), return address %#llx, rsp %#llx, rcx %#llx, r11 %#llx\n", (unsigned long long)target,
@@ -108,7 +111,7 @@ void rt_call(cpu_t *c, uint64_t target) {
     c->gpr[RSP] += 8;
     uint64_t want_rsp = c->gpr[RSP];
     call_native(c, target);
-    if (getenv("GLADE_RT_CHECK") && c->gpr[RSP] != want_rsp)   // debugging: a native call that moved rsp
+    if (check && c->gpr[RSP] != want_rsp)   // debugging: a native call that moved rsp
         fprintf(stderr, "[rt] native call to %#llx returned with rsp %+lld (return address %#llx)\n",
                 (unsigned long long)target, (long long)(c->gpr[RSP] - want_rsp), (unsigned long long)ra);
     ST64(c->gpr[RSP] - 8, ra);
