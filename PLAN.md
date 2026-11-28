@@ -356,3 +356,15 @@ quiet.
 Roadmap status: 1 graphics, 2 audio, 3 input (keyboard) and saves work in the intro, title
 screen, menus and prologue. Open: controllers (XInput) untested, step 4 installer/DMG, step 5
 static arm64 recompilation, step 6 extras.
+
+### 2026-11-28: installer and release DMG (roadmap step 4)
+`tools/installer/install.sh` builds the app from the player's own copy, no developer setup: it
+checks the tools and the copy, downloads Unity 2018.4.24f1's Mac player from Unity with SHA-256
+checks (the IL2CPP module plus 8 MB of IL2CPP headers unpacked from the editor), builds HLSLcc
+and the shader translator without CMake, translates the shaders, builds the bridge and the app,
+and installs it into `~/Applications`. The float-icall thunks no longer need a decompiler dump:
+the bridge reads the engine calls' signatures from the game's own metadata in a first headless
+run (`WISPS_ICALL_SIGS`), which also found 12 thunks the dump had missed. `tools/release/make_dmg.sh`
+packs HEAD's tracked sources (256 KB, no game or Unity files) with a double-clickable installer.
+Tested end to end from the mounted DMG: about 5 minutes to a working app (graphics, sound,
+menus, prologue). Not done: a SwiftUI installer front end, code signing/notarization of the DMG.

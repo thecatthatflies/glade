@@ -32,7 +32,9 @@ along the way) and [PLAN.md](PLAN.md) (roadmap and progress log).
 - About 47,000 shader programs are translated to Metal (2 failures).
 - The first scene loads with no serialization errors, and the game loop keeps running.
 
-Not yet: graphics output, audio (Wwise), controllers, saves, and the planned installer.
+Since then: Metal graphics, Wwise sound through CoreAudio, keyboard input and saves work through
+the intro, title screen, menus and the prologue, and an installer builds the app from your copy.
+Not yet: controllers (untested), the arm64 recompilation.
 
 ## What you need
 
@@ -44,6 +46,20 @@ Not yet: graphics output, audio (Wwise), controllers, saves, and the planned ins
   `WISPS_ALLOW_UNTESTED=1` tries anyway.
 - Unity **2018.4.24f1** from [Unity's download archive](https://unity.com/releases/editor/archive):
   the macOS editor installer and Mac Build Support (IL2CPP). Only unpacked, never installed.
+
+## Install
+
+Get the DMG from the releases page, double-click **Install Ori and the Will of the Wisps.command**
+and choose your copy of the game. Or from a checkout:
+
+```sh
+tools/installer/install.sh "/path/to/your/copy"   # the folder with GameAssembly.dll
+```
+
+It checks your copy, downloads Unity 2018.4.24f1's Mac player from Unity, builds the shader
+translator and the bridge, translates the shaders and converts the data (about five minutes on an
+M3 Pro), and puts the app in `~/Applications`. Saves and settings live in
+`~/Library/Application Support/Ori WotW`.
 
 <details>
 <summary>Build it by hand (for developers)</summary>
