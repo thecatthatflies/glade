@@ -117,6 +117,24 @@ static void save_sources(void *state) {
     }
 }
 
+static __thread int bad_attr_pending;
+static NSString *source_of(void *fn);
+static void report_bad_pipeline(MTLRenderPipelineDescriptor *d) {
+    if (!bad_attr_pending) return;
+    bad_attr_pending = 0;
+    NSString *src = source_of((__bridge void *)d.vertexFunction);
+    const char *dir = getenv("WISPS_MTL_SOURCES") ? getenv("WISPS_MTL_SOURCES") : "/tmp";
+    NSString *path = [NSString stringWithFormat:@"%s/badattr_vert_%p.metal", dir, (__bridge void *)d.vertexFunction];
+    if (src) [src writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    fprintf(stderr, "[mtl] pipeline with a skipped vertex attribute: vertex source %s\n", src ? path.UTF8String : "unknown");
+    for (int k = 0; k < 8; k++)
+        if (d.vertexDescriptor.layouts[k].stride) fprintf(stderr, "[mtl]   layout %d stride %lu\n", k, (unsigned long)d.vertexDescriptor.layouts[k].stride);
+    for (int k = 0; k < 31; k++)
+        if (d.vertexDescriptor.attributes[k].format)
+            fprintf(stderr, "[mtl]   attribute %d format %lu buffer %lu offset %lu\n", k, (unsigned long)d.vertexDescriptor.attributes[k].format,
+                    (unsigned long)d.vertexDescriptor.attributes[k].bufferIndex, (unsigned long)d.vertexDescriptor.attributes[k].offset);
+}
+
 // ---- device: remember pipeline descriptions ---------------------------------------------------
 typedef id (*new_pipe1_fn)(id, SEL, MTLRenderPipelineDescriptor *, NSError **);
 typedef id (*new_pipe2_fn)(id, SEL, MTLRenderPipelineDescriptor *, MTLPipelineOption, MTLAutoreleasedRenderPipelineReflection *,
@@ -124,12 +142,14 @@ typedef id (*new_pipe2_fn)(id, SEL, MTLRenderPipelineDescriptor *, MTLPipelineOp
 static new_pipe1_fn real_new_pipe1;
 static new_pipe2_fn real_new_pipe2;
 static id my_new_pipe1(id self, SEL sel, MTLRenderPipelineDescriptor *d, NSError **e) {
+    report_bad_pipeline(d);
     id s = real_new_pipe1(self, sel, d, e);
     remember(s, d);
     return s;
 }
 static id my_new_pipe2(id self, SEL sel, MTLRenderPipelineDescriptor *d, MTLPipelineOption o,
                        MTLAutoreleasedRenderPipelineReflection *r, NSError **e) {
+    report_bad_pipeline(d);
     id s = real_new_pipe2(self, sel, d, o, r, e);
     remember(s, d);
     return s;
@@ -337,6 +357,30 @@ static id my_new_enc(id self, SEL sel, MTLRenderPassDescriptor *rp) {
     return real_new_enc(self, sel, rp);
 }
 
+// vertex descriptor attributes: an index past the end asserts inside Metal; log who did it, skip it
+#include <execinfo.h>
+#include <dlfcn.h>
+typedef void (*set_attr_fn)(id, SEL, id, NSUInteger);
+static set_attr_fn real_set_attr;
+static void my_set_attr(id self, SEL sel, id obj, NSUInteger i) {
+    if (i >= 31) {
+        bad_attr_pending = 1;
+        void *bt[12];
+        int n = backtrace(bt, 12);
+        fprintf(stderr, "[mtl] vertex attribute index %ld skipped; callers:", (long)i);
+        for (int k = 1; k < n; k++) {
+            Dl_info info;
+            if (dladdr(bt[k], &info) && info.dli_fname) {
+                const char *base = strrchr(info.dli_fname, '/');
+                fprintf(stderr, " %s+%#lx", base ? base + 1 : info.dli_fname, (unsigned long)((uintptr_t)bt[k] - (uintptr_t)info.dli_fbase));
+            } else fprintf(stderr, " %p", bt[k]);
+        }
+        fprintf(stderr, "\n");
+        return;
+    }
+    real_set_attr(self, sel, obj, i);
+}
+
 static void swap(Class k, SEL sel, IMP mine, void **real) {
     Method m = class_getInstanceMethod(k, sel);
     if (!m) { fprintf(stderr, "[mtl] %s has no %s\n", class_getName(k), sel_getName(sel)); return; }
@@ -406,6 +450,8 @@ __attribute__((constructor)) static void install(void) {
             uint16_t half_05[2] = {0x3800, 0x3800};
             [neutral_rg16f replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:half_05 bytesPerRow:4];
         }
+        Class ak = objc_getClass("MTLVertexAttributeDescriptorArrayInternal");
+        if (ak) swap(ak, @selector(setObject:atIndexedSubscript:), (IMP)my_set_attr, (void **)&real_set_attr);
         fprintf(stderr, "[mtl] tracing draws on %s / %s\n", class_getName(dk), class_getName(ek));
     }
 }
