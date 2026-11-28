@@ -124,9 +124,22 @@ WINAPI BOOL s_GetUserNameW(WCHAR *buf, DWORD *n) {
 }
 
 // ---- environment --------------------------------------------------------------------
+static void app_dir(const char *sub, char *out, size_t cap);
 WINAPI DWORD s_GetEnvironmentVariableW(const WCHAR *name, WCHAR *buf, DWORD n) {
     char k[512]; w_to_utf8(name, k, sizeof k);
     const char *v = getenv(k);
+    // Windows' per-user folders, which the game builds its save and settings paths from:
+    // all under ~/Library/Application Support/Ori WotW (see app_dir).
+    static const char *const folders[][2] = {{"LOCALAPPDATA", "AppData/Local"}, {"APPDATA", "AppData/Roaming"},
+                                             {"USERPROFILE", "User"}};
+    for (size_t i = 0; !v && i < sizeof folders / sizeof folders[0]; i++)
+        if (!strcasecmp(k, folders[i][0])) {
+            char mac[PATH_MAX]; static char win[PATH_MAX + 8];
+            app_dir(folders[i][1], mac, sizeof mac);
+            snprintf(win, sizeof win, "Z:%s", mac);
+            for (char *c = win; *c; c++) if (*c == '/') *c = '\\';
+            v = win;
+        }
     if (!v) { shims_set_last_error(203); return 0; }   // ERROR_ENVVAR_NOT_FOUND
     size_t len = utf8_to_w(v, NULL, 0);
     if (n <= len) return (DWORD)len + 1;

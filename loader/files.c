@@ -103,7 +103,17 @@ int file_fd(void *h) {
     return (o && o->type == K_FILE) ? ((file_data *)o->data)->fd : -1;
 }
 
+static void trace_path(const char *what, const WCHAR *w) {   // WISPS_TRACE_FILES: game file accesses outside its data
+    static int on = -1;
+    if (on < 0) on = getenv("WISPS_TRACE_FILES") != NULL;
+    if (!on || !w) return;
+    char m[PATH_MAX];
+    win_path_to_mac(w, m, sizeof m);
+    if (strstr(m, "/Contents/Resources/Data/")) return;     // the game's own data: too many
+    fprintf(stderr, "[files] %s %s\n", what, m);
+}
 WINAPI void *s_CreateFileW(const WCHAR *name, DWORD access, DWORD share, void *sa, DWORD disp, DWORD flags, void *tmpl) {
+    trace_path((access & 0x40000000) ? "CreateFile(write)" : "CreateFile", name);
     (void)share; (void)sa; (void)tmpl;
     char path[PATH_MAX]; win_path_to_mac(name, path, sizeof path);
     int rw = (access & 0x40000000) || (access & 0x2) ? ((access & 0x80000000) || (access & 0x1) ? O_RDWR : O_WRONLY) : O_RDONLY;
@@ -191,6 +201,7 @@ static DWORD attrs_of(const struct stat *st, const char *path) {
 }
 
 WINAPI BOOL s_GetFileAttributesExW(const WCHAR *name, int level, uint8_t *out) {
+    trace_path("GetFileAttributes", name);
     (void)level;
     char path[PATH_MAX]; win_path_to_mac(name, path, sizeof path);
     struct stat st;
@@ -270,6 +281,7 @@ static BOOL fill_find(find_data *f, uint8_t *out) {
     return FALSE;
 }
 WINAPI void *s_FindFirstFileExW(const WCHAR *spec, int level, uint8_t *out, int op, void *filter, DWORD flags) {
+    trace_path("FindFirstFile", spec);
     (void)level; (void)op; (void)filter; (void)flags;
     char path[PATH_MAX]; win_path_to_mac(spec, path, sizeof path);
     find_data *f = calloc(1, sizeof *f);
