@@ -1,0 +1,119 @@
+# Plan and findings
+
+Where the port stands, where it is going, and a dated log of what landed. The long-form
+reverse-engineering notes (every finding, every debugging switch) are in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Game build (2026-11-27)
+
+Microsoft Store / Xbox app PC version, package `Microsoft.Patagonia` 1.0.8978.0: a plain,
+unencrypted folder of about 11 GB.
+
+| | |
+|---|---|
+| engine | Unity 2018.4.24f1, modified by Moon Studios (their changeset 5ebab45375c4; the public build is 3071911a89e9) |
+| scripting backend | IL2CPP: `GameAssembly.dll` (77.6 MB, x86-64 PE) + `global-metadata.dat` (20.9 MB, metadata v24) |
+| functions | 143,202 `.pdata` unwind entries in `GameAssembly.dll` |
+| types | 20,269 (94 assemblies) |
+| engine calls | 2,184 `extern` methods; 215 of them exist only in Moon's Unity |
+| Windows imports | 173 functions (KERNEL32 150, WS2_32 9, ole32 6, ADVAPI32 4, SHELL32 2, IPHLPAPI 1, USER32 1); no Direct3D, no audio |
+| TEB access | 11 `gs:` instructions |
+| data | 1,212 files, SerializedFile v17, target StandaloneWindows64 |
+| shaders | Direct3D 11 bytecode only, reflection chunk stripped |
+| audio | Wwise (`AkSoundEngine.dll` + 10 effect plug-ins), 1.6 GB of banks |
+| other plug-ins | Xbox GDK, XInput, embedded Chromium (CEF), Windows spatial audio |
+
+## Probe results
+
+### Probe 1: the Windows code on macOS (2026-11-27)
+| | |
+|---|---|
+| `DllMain` (MSVC C runtime) | returns 1 under Rosetta 2 |
+| `il2cpp_init` | returns 1; all 94 assemblies load in under a second |
+| `gs:` patches | 11 / 11 (a full disassembly confirms there are no other forms) |
+
+### Probe 2: shaders (2026-11-27)
+| | |
+|---|---|
+| test set (`resources.assets`) | 209 / 209 compile as Metal after rebuilding the stripped reflection chunk |
+| whole game | 4,619 shaders, about 47,300 Direct3D 11 programs translated to Metal and added to the data; 2 failures |
+
+### Probe 3: the Mac player on the converted data (2026-11-28)
+| | |
+|---|---|
+| builtin classes Moon serializes differently | 9 (AnimationClip, AvatarMask, GameObject, Renderer, MeshRenderer, Camera, Rigidbody, Animator, ParticleSystem); every object in the game converts |
+| generic types Moon serializes | only those marked `[UnityEngine.SerializableGeneric]` (3 in the game) |
+| headless run | first scene loads with no serialization errors; game loop runs 5+ minutes without a crash |
+| remaining exceptions | Wwise (stand-in plug-in) and Moon's render pipeline (never created without graphics) |
+
+The game's own code already runs. The work left is the platform around it (graphics, audio,
+input), packaging, and then replacing the compatibility layer with recompiled native code.
+
+## Roadmap
+
+1. **Graphics.** Run with Metal: the converted shaders in the Mac player, Moon's render
+   pipeline, the 4 Moon-only native classes (likely SnakeAnimator and the verlet animators),
+   `Renderer.m_OffsetZ` and culling masks brought back. Then HDR output (EDR) on capable displays.
+2. **Audio.** Wwise: either the Windows `AkSoundEngine.dll` through the same PE loader with a
+   CoreAudio sink, or the matching Wwise SDK version's macOS runtime.
+3. **Input and saves.** XInput backed by macOS GameController (Xbox, PlayStation, Switch Pro,
+   Joy-Con), keyboard and mouse. Saves in `~/Library/Application Support/Ori and the Will of
+   the Wisps`, logs in `~/Library/Logs/Ori and the Will of the Wisps`. Xbox GDK and CEF stubbed.
+4. **Installer and releases.** `tools/installer/`: a setup script that checks the player's copy
+   (SHA-256 of `GameAssembly.dll` and `global-metadata.dat` for 1.0.8978.0), unpacks Unity
+   2018.4.24f1's Mac player, converts the data and shaders and builds the app into
+   `~/Applications`; a SwiftUI installer app and an `Install ... .command` around it.
+   `tools/release/` makes the versioned DMG that GitHub releases ship. The DMG holds no game
+   files and no Unity binaries.
+5. **Static recompilation to arm64.** `tools/recomp/` translates `GameAssembly.dll`'s 143,202
+   functions from x86-64 to C ahead of time (MS x64 ABI and SEH unwinding kept explicit), with a
+   runtime fallback that translates and caches any code the AOT pass missed (indirect calls,
+   jump tables). `runtime/` becomes the native platform layer the recompiled code links against,
+   replacing the PE loader. Unity 2018.4's Mac player is x86-64 only, so `UnityPlayer.dylib`
+   needs the same treatment (it ships with full debug symbols, which helps). Both are recompiled
+   on the player's Mac from their own copies at install time. Verified by running the same inputs
+   through the Rosetta build and the recompiled one and comparing state.
+6. **Ports and extras.** Frame rate and resolution options, ultrawide, mod support, as separate
+   tool scripts.
+
+## Progress log
+
+### 2026-11-27: the IL2CPP runtime boots on macOS
+PE loader (`loader/`): maps `GameAssembly.dll` at its preferred base, binds its imports to Win32
+shims (heap, sync, threads, files, mappings, virtual memory, locale, COM, crypto, Winsock stubs),
+patches the 11 `gs:` reads to a per-thread fake TEB. `DllMain` and `il2cpp_init` succeed and all
+94 assemblies load. Shader tools (`tools/unityshader/`): parse Unity's D3D11 subprograms, rebuild
+the stripped reflection chunk, translate with HLSLcc (with a fix for its Metal matrix-array
+indexing), verify with the Metal compiler: 209 / 209 on the test set.
+
+### 2026-11-27: the game loop runs in the Mac Unity player
+`bridge/` builds `GameAssembly.dylib`: the `il2cpp_*` API forwarded to the DLL, engine calls
+thunked between the Windows and Mac conventions. Windows x64 exception handling over `.pdata`
+(raise, dispatch, unwind, MSVC catch blocks), stepping through Mac frames with libunwind. Data
+converter for the 9 builtin classes Moon changed, Metal programs injected next to the D3D11 ones,
+`tools/make_app.sh` assembles the app. Result: the engine starts, loads `level0` and keeps running
+the game's scripts headless (tens of thousands of managed exceptions thrown and caught correctly).
+
+### 2026-11-27: Moon's engine API
+The 214 engine calls that only exist in Moon's Unity, implemented in `bridge/moon_icalls.c`
+(aliases to stock calls, batched Transform/Rigidbody/Collider calls, Moon object flags in a side
+table). Exact thunks for the 367 engine calls with float parameters. The NullReferenceException
+flood from missing calls is gone.
+
+### 2026-11-28: SeinCharacter loads (Moon's rule for generic types)
+The Mac player read past the end of the player character's 716-byte object. Dumping the
+player's serialization command queue showed why: it expected 67 `CharacterStateWrapper<T>`
+fields that Moon's engine never wrote. Moon serializes a generic type only if its definition
+carries `[UnityEngine.SerializableGeneric]`; the bridge now patches the player's serializer to
+check exactly that. Result: no serialization layout errors anywhere, the first scene loads.
+
+### 2026-11-28: no crash for 5+ minutes headless
+Moon looks shader keywords up by int (`Shader.KeywordToID` and int overloads of the keyword
+calls); the bridge keeps a keyword table and maps them to the stock string calls.
+`FrameTimingManager` reports no timings (no Metal backend in 2018.4). `RtlCaptureStackBackTrace`
+walks the DLL's frames, so every managed exception has a stack trace. The remaining exceptions are
+Wwise and the render pipeline, both expected without graphics and audio.
+
+### 2026-11-28: repository ready to publish
+README, GPL-3.0, this plan. No game content in the tree or its history; `.gitignore` blocks
+game data, binaries, audio banks and dumps.
