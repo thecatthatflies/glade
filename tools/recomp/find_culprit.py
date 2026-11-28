@@ -40,7 +40,7 @@ def main():
     ap.add_argument("--seconds", type=int, default=60)
     ap.add_argument("--skip", default="")
     a = ap.parse_args()
-    src = open(os.path.join(OUT, "lifted.c")).read()
+    src = open(os.path.join(OUT, "lifted_table.c")).read()
     patch = [int(x, 16) for x in re.findall(r"^  0x([0-9a-f]+)ull,$", src.split("patch_list[] = {")[1].split("};")[0], re.M)]
     if not crashes(0, len(patch), a.skip, a.seconds):
         print("no crash with everything patched")
