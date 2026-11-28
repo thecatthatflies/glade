@@ -163,10 +163,10 @@ def place(src, dst, rel):
     if ids and ids & set(FIXERS):
         if convert_file(src, dst):
             return
-    if os.path.isdir(src):
-        subprocess.run(["cp", "-cR", src, dst], check=True)
-    else:
-        subprocess.run(["cp", "-c", src, dst], check=True)
+    # APFS clone where possible (same volume); a plain copy otherwise (game on another drive).
+    clone = ["cp", "-cR", src, dst] if os.path.isdir(src) else ["cp", "-c", src, dst]
+    if subprocess.run(clone, stderr=subprocess.DEVNULL).returncode:
+        subprocess.run(["cp", "-R", src, dst] if os.path.isdir(src) else ["cp", src, dst], check=True)
 
 
 def main():
