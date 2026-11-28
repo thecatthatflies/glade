@@ -13,6 +13,10 @@ import struct
 import sys
 
 
+# IL2CPP puts most generated code in its own "il2cpp" section, not only in .text.
+CODE_SECTIONS = (".text", "il2cpp")
+
+
 def sections(d):
     pe = struct.unpack_from("<I", d, 0x3C)[0]
     n = struct.unpack_from("<H", d, pe + 6)[0]
@@ -36,20 +40,19 @@ def main():
         sys.exit("no method matches")
     for a, n in sorted(targets.items()):
         print(f"target {n} @ {a:#x}")
-    text = next(s for s in sections(d) if s[0] == ".text")
-    _, va, vsize, raw, rsize = text
-    body = d[raw:raw + min(vsize, rsize)]
     hits = {}
-    i = body.find(b"\xe8")
-    while i != -1 and i + 5 <= len(body):
-        rel = struct.unpack_from("<i", body, i + 1)[0]
-        dest = va + i + 5 + rel
-        if dest in targets:
-            site = va + i
-            k = bisect.bisect_right(addrs, site) - 1
-            caller = methods[k][1] if k >= 0 else "?"
-            hits.setdefault(targets[dest], []).append((site, caller))
-        i = body.find(b"\xe8", i + 1)
+    for _, va, vsize, raw, rsize in (s for s in sections(d) if s[0] in CODE_SECTIONS):
+        body = d[raw:raw + min(vsize, rsize)]
+        i = body.find(b"\xe8")
+        while i != -1 and i + 5 <= len(body):
+            rel = struct.unpack_from("<i", body, i + 1)[0]
+            dest = va + i + 5 + rel
+            if dest in targets:
+                site = va + i
+                k = bisect.bisect_right(addrs, site) - 1
+                caller = methods[k][1] if k >= 0 else "?"
+                hits.setdefault(targets[dest], []).append((site, caller))
+            i = body.find(b"\xe8", i + 1)
     for t, sites in hits.items():
         print(f"\n{t}: {len(sites)} call sites")
         for site, caller in sites:
