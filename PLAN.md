@@ -457,3 +457,9 @@ the lifter: with one magazine they pass.
 Next for stage 1: patch lifted functions over the originals in the running game. That needs an
 entry stub from original code into lifted code, a separate stack for the lifted C (the x86
 stack it emulates is the real one), and per-thread, reentrant state for calls back out.
+
+Open issue (seen once in about a dozen runs on 2026-11-28): a startup hang. The main thread
+waited in `WaitForSingleObject` for Wwise (AkSoundEngine.dll), one Wwise thread waited on a
+critical section, and another sat in a signal handler (`_sigtramp` into address 0), so a fault
+on a Wwise thread during init deadlocked the rest. Six startups right after were fine. Next time
+it happens: sample it and get the faulting thread's state.
