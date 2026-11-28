@@ -1688,7 +1688,53 @@ static WINAPI int tr_pass_name_init(void *name) {   // WISPS_TRACE_PASSNAMES: sh
     fprintf(stderr, "[moon] ShaderPassName '%s' = %d\n", a, id);
     return id;
 }
+// Screen.resolutions: the Mac player lists only the desktop's current mode, and a Mac display's
+// aspect ratio (a MacBook's is about 1.54:1) is rarely one the game's options menu allows (16:9,
+// 16:10, 5:4, 4:3, 21:9), so the menu offered almost nothing. Add the standard sizes of those
+// ratios that fit on the display; in fullscreen the player renders them scaled up.
+static void *(*real_get_resolutions)(void);
+static WINAPI void *ov_get_resolutions(void) {
+    uint8_t *arr = real_get_resolutions();
+    if (!arr) return arr;
+    DLL(get_class, void *(WINAPI *)(void *), "il2cpp_object_get_class");
+    DLL(elem_class, void *(WINAPI *)(void *), "il2cpp_class_get_element_class");
+    DLL(array_new, uint8_t *(WINAPI *)(void *, uintptr_t), "il2cpp_array_new");
+    static const int std_sizes[][2] = {
+        {3840, 2160}, {2560, 1440}, {1920, 1080}, {1600, 900}, {1366, 768}, {1280, 720},     // 16:9
+        {2560, 1600}, {1920, 1200}, {1680, 1050}, {1440, 900}, {1280, 800},                  // 16:10
+        {1280, 1024},                                                                         // 5:4
+        {1600, 1200}, {1400, 1050}, {1024, 768},                                              // 4:3
+    };
+    size_t n = *(size_t *)(arr + 24);
+    int maxw = 0, maxh = 0, hz = 0;
+    for (size_t i = 0; i < n; i++) {
+        int32_t *r = (int32_t *)(arr + 32 + 12 * i);
+        if (r[0] * r[1] > maxw * maxh) { maxw = r[0]; maxh = r[1]; hz = r[2]; }
+    }
+    int32_t out[64][3];
+    size_t m = 0;
+    for (size_t k = 0; k < sizeof std_sizes / sizeof *std_sizes && m < 48; k++)
+        if (std_sizes[k][0] <= maxw && std_sizes[k][1] <= maxh) {
+            out[m][0] = std_sizes[k][0]; out[m][1] = std_sizes[k][1]; out[m][2] = hz; m++;
+        }
+    for (size_t i = 0; i < n && m < 64; i++) {
+        int32_t *r = (int32_t *)(arr + 32 + 12 * i), dup = 0;
+        for (size_t j = 0; j < m; j++) dup |= out[j][0] == r[0] && out[j][1] == r[1];
+        if (!dup) { memcpy(out[m], r, 12); m++; }
+    }
+    uint8_t *res = array_new(elem_class(get_class(arr)), m);
+    if (!res) return arr;
+    for (size_t i = 0; i < m; i++)                  // smallest first, as Unity lists them
+        for (size_t j = i + 1; j < m; j++)
+            if ((int64_t)out[j][0] * out[j][1] < (int64_t)out[i][0] * out[i][1]) {
+                int32_t t[3]; memcpy(t, out[i], 12); memcpy(out[i], out[j], 12); memcpy(out[j], t, 12);
+            }
+    memcpy(res + 32, out, 12 * m);
+    return res;
+}
+
 void *moon_wrap_icall(const char *name, void *mac_fn) {
+    if (!strcmp(name, "UnityEngine.Screen::get_resolutions")) { real_get_resolutions = mac_fn; return (void *)ov_get_resolutions; }
     if (getenv("WISPS_TRACE_PASSNAMES") && !strcmp(name, "UnityEngine.Experimental.Rendering.ShaderPassName::Init")) {
         real_pass_name_init = mac_fn; return (void *)tr_pass_name_init;
     }
