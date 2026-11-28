@@ -39,6 +39,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--trials", type=int, default=32)
     ap.add_argument("--va", nargs="*", default=[])
+    ap.add_argument("--in-game", type=int, metavar="FRAME", help="run in a forked copy of the game at this frame")
     a = ap.parse_args()
     pe = fo.PE(a.dll)
     funcs = [(pe.base + s, pe.base + e) for s, e in pe.funcs]
@@ -63,12 +64,31 @@ def main():
         f.write("const lifted_entry lifted_table[] = {\n")
         f.write("".join(f"  {{0x{v:x}ull, f_{v:x}}},\n" for v in lifted))
         f.write(f"}};\nconst unsigned lifted_count = {len(lifted)};\n")
+        f.write(f"const uint64_t image_base = 0x{pe.base:x}ull;\n")
     print(f"lifted {len(lifted)} of {len(funcs)} functions; not yet: {dict(why.most_common(8))}")
     rt = os.path.join(HERE, "rt")
+    srcs = [os.path.join(out, "lifted.c"), os.path.join(rt, "rt.c"), os.path.join(rt, "call_native_x86.S"),
+            os.path.join(rt, "difftest_main.c")]
+    if a.in_game is not None:
+        mods = os.path.join(out, "mods")
+        os.makedirs(mods, exist_ok=True)
+        subprocess.run(["clang", "-arch", "x86_64", "-O1", "-w", "-dynamiclib", "-undefined", "dynamic_lookup",
+                        "-DDIFFTEST_MOD", f"-I{rt}", f"-I{os.path.join(HERE, '..', 'mods')}", *srcs,
+                        "-o", os.path.join(mods, "difftest.dylib")], check=True)
+        res = os.path.join(out, "results.txt")
+        env = dict(os.environ, WISPS_MUTE="1", WISPS_MODS_DIR=mods, DIFFTEST_FRAME=str(a.in_game),
+                   DIFFTEST_TRIALS=str(a.trials), DIFFTEST_OUT=res)
+        player = os.path.join(ROOT, "build/WotW.app/Contents/MacOS/UnityPlayer")
+        subprocess.run([player, "-screen-fullscreen", "0", "-screen-width", "640", "-screen-height", "360",
+                        "-logFile", os.path.join(out, "game.log")], env=env, timeout=3600)
+        text = open(res).read() if os.path.exists(res) else ""
+        fails = [l for l in text.splitlines() if l.startswith("  ")]
+        for l in fails[:30]:
+            print(l)
+        print(text.strip().splitlines()[-1] if text.strip() else "no results (see build/recomp/difftest/game.log)")
+        return
     exe = os.path.join(out, "difftest")
-    subprocess.run(["clang", "-arch", "x86_64", "-O1", "-w", f"-I{rt}", os.path.join(out, "lifted.c"),
-                    os.path.join(rt, "rt.c"), os.path.join(rt, "call_native_x86.S"),
-                    os.path.join(rt, "difftest_main.c"), "-o", exe], check=True)
+    subprocess.run(["clang", "-arch", "x86_64", "-O1", "-w", f"-I{rt}", *srcs, "-o", exe], check=True)
     r = subprocess.run([exe, a.dll, str(a.trials)], capture_output=True, text=True)
     with open(os.path.join(out, "results.txt"), "w") as f:
         f.write(r.stdout)
