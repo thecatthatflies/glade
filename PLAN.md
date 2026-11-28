@@ -218,3 +218,16 @@ Moon Studios logo timeline plays (9.5 s in by frame 4,500 with graphics), and he
 screen manager comes up. The screen is still white: culling sees 0 static and 5 dynamic
 renderers during the logo, although `introLogos` has 21 mesh renderers. Next: why the logo
 renderers are not visible to the stock culling (enabled state, bounds, layers, which camera).
+
+### 2026-11-28: the logo renderers are visible, but nothing reaches the slices
+The renderers missing earlier were a timing artefact: the intro first plays the Xbox Game Studios
+timeline (`msLogoTimeline`, 7 s) and then the Moon logo video timeline, and Moon's
+`ActivateAnimatorSystem` switches each logo's parent on only while its timeline runs. During the
+Xbox logo (frame 1,000 with graphics) its three mesh renderers are active, culled in
+(`isVisible`), on layer 11 with Moon uber-shader materials in queue 2000. Those shaders carry
+`LIGHTMODE = [Moon] Object` (pass name id 38, the one the slice draws ask for) and have Metal
+programs, yet the screen is black and the slice render targets stay empty. During the Moon logo
+the screen is white; that part is a video. Next: read back the slice render targets to see
+whether `DrawRenderers` draws anything at all, then look at the video player. A later run hit a
+Metal assertion (`vertex attribute index (18446744073709551615) must be < 31`) after the
+title-screen scenes loaded; that is a vertex layout with an unmapped attribute.
