@@ -796,6 +796,24 @@ void plugins_wwise_debug(int frame);      // loader/plugins.c
 void bridge_dump_icall_sigs(const char *path);   // callbacks.c
 static const char *obj_name(void *o, char *buf, size_t n);
 static void no_cull_forget_all(void);
+// Aspect ratio: MaintainAspectRatio.LateUpdate clamps Screen.width / Screen.height to between
+// 16:9 and 2.389:1 and boxes its camera to the clamped aspect, so a 16:10 Mac screen got bars
+// above and below. Its `ja` that applies the 16:9 floor becomes two nops: below 16:9 the game then
+// lays everything out for the real aspect, every frame, like it does for ultrawide.
+// GLADE_LETTERBOX=1 keeps the bars.
+#include <sys/mman.h>
+static void glade_patch_aspect_floor(void) {
+    if (getenv("GLADE_LETTERBOX")) return;
+    uint8_t *site = (uint8_t *)(uintptr_t)0x1809f7886;   // comiss xmm1, xmm6; ja +0x0d (1.0.8978.0)
+    static const uint8_t want[] = {0x0f, 0x2f, 0xce, 0x77, 0x0d};
+    if (memcmp(site, want, sizeof want)) { fprintf(stderr, "[moon] aspect floor: code differs, not patched\n"); return; }
+    uintptr_t page = (uintptr_t)site & ~0xfffull;
+    if (mprotect((void *)page, 0x2000, PROT_READ | PROT_WRITE | PROT_EXEC)) return;
+    site[3] = site[4] = 0x90;
+    mprotect((void *)page, 0x2000, PROT_READ | PROT_EXEC);
+    fprintf(stderr, "[moon] aspect floor removed: the picture fills screens narrower than 16:9\n");
+}
+
 static int g_frame;                        // frames seen by frame_timings_capture
 static WINAPI void frame_timings_capture(void) {
     static int parsed, frames[64], nframes;
@@ -816,7 +834,7 @@ static WINAPI void frame_timings_capture(void) {
         fprintf(stderr, "[moon] frame %d: IsFormatSupported(R32_UInt, Render) = %d\n", frame, fs(37, 3));
     }
     g_frame = ++frame;
-    if (frame == 1) glade_no_app_nap();
+    if (frame == 1) { glade_no_app_nap(); glade_patch_aspect_floor(); }
     no_cull_forget_all();
     const char *setg = getenv("GLADE_SET_GLOBAL");     // "name=x,y,z,w;...": debugging, force shader globals
     if (setg) {
