@@ -463,3 +463,17 @@ waited in `WaitForSingleObject` for Wwise (AkSoundEngine.dll), one Wwise thread 
 critical section, and another sat in a signal handler (`_sigtramp` into address 0), so a fault
 on a Wwise thread during init deadlocked the rest. Six startups right after were fine. Next time
 it happens: sample it and get the faulting thread's state.
+
+### 2026-11-28: Glade, and fixes from playing it
+The project is now called Glade (environment switches `GLADE_*`, settings in
+`~/Library/Application Support/Glade`, moved there automatically from the old folder).
+From the first real play session:
+- The options menu offered three resolutions. The Mac player lists only the desktop's current
+  mode, and a MacBook display (about 1.54:1) matches none of the ratios the menu allows; the
+  bridge now adds the standard 16:9, 16:10, 5:4 and 4:3 sizes that fit.
+- Quitting hung (any window mode): IL2CPP's shutdown waited forever on a wait handle nothing
+  set, after every other thread had ended; most likely the game waiting for an online request at
+  quit. A 3-second watchdog in `il2cpp_shutdown` ends the process. Along the way: APCs
+  (`QueueUserAPC`, alertable waits) were a no-op and now work, and `GLADE_TRACE_WAITS` shows what
+  a hang waits for.
+- Leaderboards and other online features don't work: still to look into.
