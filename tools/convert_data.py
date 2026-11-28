@@ -128,7 +128,7 @@ def convert_file(src, dst):
         print(f"  {os.path.basename(src)}: converted {n} object(s) of class {cid}")
     if not repl:
         return False
-    # (keep the original platform tag; see PORT-NOTES)
+    # (keep the original platform tag; see docs/ARCHITECTURE.md)
     f.save(dst, repl)
     return True
 

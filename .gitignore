@@ -1,18 +1,51 @@
+# ---- Game content: never commit any of it ------------------------------------------------
+# Your own copy of the game (keep the full install outside the repository)
 game-files/
+*_Data/
+StreamingAssets/
+Plugins/
+# Unity data files and bundles
+*.assets
+*.resS
+*.resource
+*.unity3d
+*.bundle
+level[0-9]*
+sharedassets*
+globalgamemanagers*
+# Binaries and IL2CPP metadata
+*.dll
+*.exe
+*.pdb
+*.dat
+# Wwise audio
+*.bnk
+*.wem
+*.pck
+# Anything extracted or dumped from the game
+analysis/
+*.dxbc
+dump.cs
+script.json
+il2cpp.h
+ga-*.txt
+*.log
+# Private notes
+private/
+
+# ---- Downloaded third-party tools (fetched by each user) ---------------------------------
 tools/dl/
 tools/unity/
 tools/il2cppdumper/
 tools/HLSLcc/
-analysis/
-*.dll
-*.dat
-*.dxbc
+
+# ---- Build output and generated code -----------------------------------------------------
+build/
+*.dSYM/
+__pycache__/
 loader/wisps-loader
 loader/test_teb
-*.dSYM/
 tools/dxbc2metal/dxbc2metal
-__pycache__/
-build/
 bridge/GameAssembly.dylib
 bridge/test_dylib
 bridge/icall_thunks.c
