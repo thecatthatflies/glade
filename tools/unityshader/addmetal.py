@@ -76,6 +76,12 @@ def convert_entry(dxbc_entry_bytes):
         if r.returncode != 0:
             return None
         src, refl = open(o).read(), json.load(open(o + ".json"))
+    # Texture dimensions as Unity's own reflection has them (TextureDimension); HLSLcc's numbering
+    # differs for arrays (it reports a 2D array as 6, Unity's cube array).
+    dims = {r.name: r.dimension for r in sub.resources if r.kind == "texture"}
+    for t in refl["textures"]:
+        if t["name"] in dims:
+            t["dim"] = dims[t["name"]]
     for cb in refl["cbuffers"]:       # padding (rdef.padded) is only for the struct layout
         cb["vars"] = [v for v in cb["vars"] if not v["name"].startswith(PAD_PREFIX)]
     # Standalone samplers (Unity's inline sampler states, kind 4) have no reflection callback: find
