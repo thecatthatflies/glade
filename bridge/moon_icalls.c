@@ -943,13 +943,16 @@ static WINAPI void tr_cb_draw_proc(void *cb, void *m4, void *mat, int pass, int 
     if (show && mat) {                                  // show that render texture in the final blit
         char c[160];
         MAC(get_shader, void *(*)(void *), "Material::get_shader");
-        if (!strcmp(obj_name(get_shader(mat), c, sizeof c), "Hidden/BlitCopyTriFinal")) {
+        obj_name(get_shader(mat), c, sizeof c);
+        if (!strcmp(c, "Hidden/BlitCopyTriFinal") || !strcmp(c, "Hidden/Uber Sein Post Processing")) {
             MAC(find, void *(*)(int), "Object::FindObjectFromInstanceID");
             MAC(prop_id, int (*)(void *), "Shader::PropertyToID");
             MAC(set_tex, void (*)(void *, int, void *), "Material::SetTextureImpl");
             DLL(string_new, void *(WINAPI *)(const char *), "il2cpp_string_new");
             void *rt = find(atoi(show));
             if (rt) set_tex(mat, prop_id(string_new("_MainTex")), rt);
+            static int said;
+            if (!said++) { char rn[96]; fprintf(stderr, "[moon] WISPS_SHOW_RT: %s '%s' into %s\n", rt ? "showing" : "no object", rt ? obj_name(rt, rn, sizeof rn) : show, c); }
         }
     }
     if (tracing()) { char c[300];
@@ -1016,6 +1019,26 @@ static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *
                 fprintf(stderr, " renderer '%s' layer %d active %d enabled %d visible %d rlm %#x center (%.1f %.1f %.1f) extents (%.1f %.1f %.1f)\n",
                         obj_name(go, nm, sizeof nm), go_layer(go), go_active(go), r_enabled(r), r_visible(r), r_rlm(r),
                         bb[0], bb[1], bb[2], bb[3], bb[4], bb[5]);
+                MAC(r_mat, void *(*)(void *), "Renderer::GetSharedMaterial");
+                MAC(m_queue, int (*)(void *), "Material::get_renderQueue");
+                MAC(m_shader, void *(*)(void *), "Material::get_shader");
+                MAC(m_passes, int (*)(void *), "Material::get_passCount");
+                void *mat = r_mat(r);
+                if (mat) {
+                    char mn[96], sn[128];
+                    fprintf(stderr, "[trace %d]   material '%s' shader '%s' queue %d passes %d\n", g_frame, obj_name(mat, mn, sizeof mn),
+                            obj_name(m_shader(mat), sn, sizeof sn), m_queue(mat), m_passes(mat));
+                } else fprintf(stderr, "[trace %d]   no material\n", g_frame);
+                if (!go_active(go)) {                  // which ancestor is switched off
+                    MAC(get_tr, void *(*)(void *), "Component::get_transform");
+                    MAC(tr_parent, void *(*)(void *), "Transform::GetParent");
+                    char path[1024] = ""; size_t pl = 0;
+                    for (void *t = tr_parent(get_tr(r)); t && pl < sizeof path - 128; t = tr_parent(t)) {
+                        void *pgo = get_go(t); char pn[96];
+                        pl += (size_t)snprintf(path + pl, sizeof path - pl, " < %s%s", obj_name(pgo, pn, sizeof pn), go_self(pgo) ? "" : " (OFF)");
+                    }
+                    fprintf(stderr, "[trace %d]   parents%s\n", g_frame, path);
+                }
             }
         }
         if (getenv("WISPS_TRACE_RENDERERS")) {   // every live MeshFilter: its mesh, vertex count, bounds
