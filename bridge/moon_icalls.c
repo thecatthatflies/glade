@@ -50,7 +50,7 @@ enum {
     B_MOON_READY = 1u << 0, B_HIDDEN1 = 1u << 1, B_HIDDEN2 = 1u << 2, B_HIDDEN3 = 1u << 3,
     B_EN_KNOWN = 1u << 4, B_USER_EN = 1u << 5, B_DISABLE_SIM = 1u << 6, B_HAS_BOUNDS = 1u << 7,
     B_CLIP_CACHE = 1u << 8, B_FILTER_JOINTS = 1u << 9, B_OPT_ANIM = 1u << 10, B_OPT_3D = 1u << 11,
-    B_ROOT_ONLY = 1u << 12,
+    B_ROOT_ONLY = 1u << 12, B_READY_SET = 1u << 13,
 };
 #define B_HIDDEN (B_HIDDEN1 | B_HIDDEN2 | B_HIDDEN3)
 
@@ -214,9 +214,15 @@ static void add_flag(void *go, void *f) { props *p = state(go, 1); if (p) p->moo
 static void del_flag(void *go, void *f) { props *p = state(go, 1); if (p) p->moon_flags &= ~(uint32_t)(uintptr_t)f; }
 static WINAPI void go_add_flag_h(void *go, uint32_t f) { for_each_go(go, add_flag, (void *)(uintptr_t)f); }
 static WINAPI void go_del_flag_h(void *go, uint32_t f) { for_each_go(go, del_flag, (void *)(uintptr_t)f); }
-static WINAPI u8 obj_get_ready(void *o) { return get_bits(o, B_MOON_READY) != 0; }
-static WINAPI void obj_set_ready(void *o, u8 v) { set_bit(o, B_MOON_READY, v); }
-static void ready_on(void *go, void *v) { set_bit(go, B_MOON_READY, v != NULL); }
+// moonReady: in Moon's engine the native side marks objects ready once they are set up, and
+// scripts may clear or set it. Moon's UpdateManager skips behaviours that aren't ready, so an
+// object nobody set is ready (otherwise no MonoBehaviour-based update handler ever runs).
+static WINAPI u8 obj_get_ready(void *o) {
+    uint32_t b = get_bits(o, B_MOON_READY | B_READY_SET);
+    return !(b & B_READY_SET) || (b & B_MOON_READY);
+}
+static WINAPI void obj_set_ready(void *o, u8 v) { set_bit(o, B_READY_SET, 1); set_bit(o, B_MOON_READY, v); }
+static void ready_on(void *go, void *v) { set_bit(go, B_READY_SET, 1); set_bit(go, B_MOON_READY, v != NULL); }
 static WINAPI void go_ready_h(void *go, u8 v) { for_each_go(go, ready_on, v ? (void *)1 : NULL); }
 static WINAPI void go_disable_sim(void *go, u8 v) { set_bit(go, B_DISABLE_SIM, v); }
 static void sim_on(void *go, void *v) { set_bit(go, B_DISABLE_SIM, v != NULL); }
@@ -757,6 +763,7 @@ void moon_register_icalls(void (WINAPI *add)(const char *, void *)) {
 // WISPS_SCREENSHOT=<png path>@<frame>[,<frame>...] saves those frames with
 // ScreenCapture.CaptureScreenshot ("%d" in the path becomes the frame number). The window itself
 // can be hidden by Stage Manager or another Space; a screenshot from outside can't see it.
+void wisps_watch_tick(int frame);         // watch.c
 static int g_frame;                        // frames seen by frame_timings_capture
 static WINAPI void frame_timings_capture(void) {
     static int parsed, frames[64], nframes;
@@ -777,6 +784,7 @@ static WINAPI void frame_timings_capture(void) {
         fprintf(stderr, "[moon] frame %d: IsFormatSupported(R32_UInt, Render) = %d\n", frame, fs(37, 3));
     }
     g_frame = ++frame;
+    wisps_watch_tick(frame);
     if (frame % 120 == 0 && getenv("WISPS_FPS")) {          // frame rate, every 120 frames
         static struct timespec last;
         struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
@@ -1010,7 +1018,15 @@ static WINAPI void ov_rt_create(void *rt) {
 }
 #define TRACE_WRAP(n, real, fn) \
     if ((getenv("WISPS_TRACE_FRAME") || getenv("WISPS_SKIP_PASS") || getenv("WISPS_SHOW_RT") || getenv("WISPS_DRAW_ALL")) && !strcmp(name, n)) { real = mac_fn; return (void *)fn; }
+static float (*real_get_dt)(void);
+static WINAPI float tr_get_dt(void) {         // debugging: WISPS_TRACE_DT logs Time.deltaTime as the game sees it
+    static int n;
+    float v = real_get_dt();
+    if (++n % 600 == 0) fprintf(stderr, "[moon] Time.deltaTime call %d -> %g\n", n, v);
+    return v;
+}
 void *moon_wrap_icall(const char *name, void *mac_fn) {
+    if (getenv("WISPS_TRACE_DT") && !strcmp(name, "UnityEngine.Time::get_deltaTime")) { real_get_dt = mac_fn; return (void *)tr_get_dt; }
     TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::Blit_Texture_Injected", real_cb_blit_tex, tr_cb_blit_tex)
     TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::Blit_Identifier_Injected", real_cb_blit_id, tr_cb_blit_id)
     TRACE_WRAP("UnityEngine.Graphics::Internal_BlitMaterial", real_blit_mat, tr_blit_mat)
