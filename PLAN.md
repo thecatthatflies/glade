@@ -165,3 +165,16 @@ still black for about 1,400 frames and then solid white (every pixel 255) after 
 "[Loading Bootstrap] Disabled Bootstrap". Next: look inside a frame (Metal GPU capture or reading
 back render targets) to see whether the white comes from a full-screen overlay or the final
 post-process.
+
+### 2026-11-28: where the white comes from
+A trace of one frame (`WISPS_TRACE_FRAME`) shows Moon's pipeline in full: per depth slice an
+EarlyZ pass and `DrawRenderers` into `[Moon] sliceAlphaMaskRT0..6` (ARGB32) with
+`[Moon] sliceDepthRT`; `Uber/ComposeSliceFullPS` composes the slices into `[Moon] scene RT2`
+(RGB111110Float); bloom; `Hidden/Uber Sein Post Processing`; UI; `Hidden/BlitCopyTriFinal` to the
+screen. Skipping passes and showing render textures on screen: the slice textures are empty
+(black), compose turns empty slices into solid red, and the uber post-process turns that into
+white. So the scene draws find nothing to draw. Slice draws filter with layers `0xf7fffeff` and
+renderingLayerMask `0x91` (renderers mostly carry `0x1`/`0x5`); opening both filters changes the
+result (black instead of white) but still shows no scene. Next: check whether the stock culling
+returns visible renderers at all (Moon's culling also keeps renderers in its own categories, and
+its FilterRenderersSettings adds bounds/Z filtering per slice that the stock player ignores).
