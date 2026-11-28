@@ -208,3 +208,13 @@ a Moon timeline that never advances (the intro is `IntroLogosSkip.MoonStudiosLog
 the title screen waiting on Xbox saves / sign-in (`TitleScreenManager.WaitingForSaveGameScreen`,
 `LiveSignInScreen`). Next: a watcher that prints managed state (static fields, the title screen's
 current screen, timeline times) through the IL2CPP API.
+
+### 2026-11-28: the intro plays
+`WISPS_WATCH` prints managed state while the game runs. It showed the intro's action sequence
+parked on a 0.5 s `WaitAction` whose remaining time never dropped, although Time.deltaTime was
+fine: Moon's `UpdateManager` only updates behaviours whose `moonReady` is set, and our emulation
+started every object as not ready. With objects ready by default the intro sequence runs, the
+Moon Studios logo timeline plays (9.5 s in by frame 4,500 with graphics), and headless the title
+screen manager comes up. The screen is still white: culling sees 0 static and 5 dynamic
+renderers during the logo, although `introLogos` has 21 mesh renderers. Next: why the logo
+renderers are not visible to the stock culling (enabled state, bounds, layers, which camera).
