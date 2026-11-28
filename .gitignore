@@ -30,8 +30,8 @@ script.json
 il2cpp.h
 ga-*.txt
 *.log
-# Private notes
-private/
+# Private research notes
+research/
 
 # ---- Downloaded third-party tools (fetched by each user) ---------------------------------
 tools/dl/
