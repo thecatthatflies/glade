@@ -1691,9 +1691,12 @@ static WINAPI int tr_pass_name_init(void *name) {   // GLADE_TRACE_PASSNAMES: sh
 // Screen.resolutions: the Mac player lists only the desktop's current mode, in points (1800x1169
 // on a MacBook set to "more space"), and the game's options menu keeps only sizes it can label 16:9,
 // 16:10, 5:4, 4:3 or 21:9. List instead every mode the display offers, in points and in pixels, up
-// to the panel's native pixel size (3024x1964 on a 14" MacBook Pro), plus the standard sizes of
-// those ratios that fit under it. In fullscreen the player renders at the chosen size and scales.
+// to the panel's native pixel size (3024x1964 on a 14" MacBook Pro), the fullscreen area's own
+// size (below the notch, in points and backing pixels: the one that needs no scaling by the
+// player), plus the standard sizes of those ratios that fit. In fullscreen the player renders at
+// the chosen size and scales it to that area.
 int glade_display_sizes(int (*sizes)[2], int max, int *native_w, int *native_h);   // display.m
+void glade_fullscreen_size(int *pt_w, int *pt_h, int *px_w, int *px_h);            // display.m
 static void *(*real_get_resolutions)(void);
 static WINAPI void *ov_get_resolutions(void) {
     uint8_t *arr = real_get_resolutions();
@@ -1716,11 +1719,16 @@ static WINAPI void *ov_get_resolutions(void) {
     int modes[96][2], native_w = 0, native_h = 0;
     int nmodes = glade_display_sizes(modes, 96, &native_w, &native_h);
     if (native_w * native_h > maxw * maxh) { maxw = native_w; maxh = native_h; }
+    int fs_pt_w, fs_pt_h, fs_px_w, fs_px_h;          // the fullscreen area below the notch
+    glade_fullscreen_size(&fs_pt_w, &fs_pt_h, &fs_px_w, &fs_px_h);
+    if (fs_px_w * fs_px_h > maxw * maxh) { maxw = fs_px_w; maxh = fs_px_h; }
     enum { MAX = 128 };
     int32_t out[MAX][3];
     size_t m = 0;
 #define ADD(w, h) do { int dup_ = 0; for (size_t j_ = 0; j_ < m; j_++) dup_ |= out[j_][0] == (w) && out[j_][1] == (h); \
                        if (!dup_ && m < MAX && (w) >= 1024 && (w) <= maxw && (h) <= maxh) { out[m][0] = (w); out[m][1] = (h); out[m][2] = hz; m++; } } while (0)
+    ADD(fs_px_w, fs_px_h);                           // sharpest: the fullscreen backing size, 1:1
+    ADD(fs_pt_w, fs_pt_h);
     for (size_t i = 0; i < n; i++) { int32_t *r = (int32_t *)(arr + 32 + 12 * i); ADD(r[0], r[1]); }
     for (int i = 0; i < nmodes; i++) ADD(modes[i][0], modes[i][1]);
     for (size_t k = 0; k < sizeof std_sizes / sizeof *std_sizes; k++) ADD(std_sizes[k][0], std_sizes[k][1]);

@@ -29,3 +29,21 @@ int glade_display_sizes(int (*sizes)[2], int max, int *native_w, int *native_h) 
     *native_h = nh ? nh : big_h;
     return n;
 }
+
+// What fullscreen actually gets: the main screen's area below the notch (macOS runs older apps'
+// fullscreen there), in points and in backing pixels. With a scaled desktop mode the backing
+// size is larger than the panel (1800x1125 points = 3600x2250 pixels on a 14" MacBook Pro set to
+// more space), and rendering at it leaves only macOS's own downsampling, as for any Mac app.
+#import <AppKit/AppKit.h>
+void glade_fullscreen_size(int *pt_w, int *pt_h, int *px_w, int *px_h) {
+    *pt_w = *pt_h = *px_w = *px_h = 0;
+    NSScreen *s = NSScreen.mainScreen;
+    if (!s) return;
+    NSRect f = s.frame;
+    CGFloat top = 0;
+    if (@available(macOS 12.0, *)) top = s.safeAreaInsets.top;
+    *pt_w = (int)f.size.width;
+    *pt_h = (int)(f.size.height - top);
+    *px_w = (int)(f.size.width * s.backingScaleFactor);
+    *px_h = (int)((f.size.height - top) * s.backingScaleFactor);
+}
