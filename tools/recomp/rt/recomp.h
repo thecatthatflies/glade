@@ -1,0 +1,106 @@
+// Runtime for code lifted by tools/recomp/lift.py (static recompiler, roadmap step 5).
+// A lifted function is `void f_<va>(cpu_t *c)`: it reads its arguments from the register state
+// and leaves its results there, exactly as the original x86-64 function would. Memory is shared
+// with the original program (same addresses), including the stack that c->gpr[RSP] points into.
+#pragma once
+#include <stdint.h>
+#include <string.h>
+
+enum { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15 };
+
+typedef struct cpu {
+    uint64_t gpr[16];
+    _Alignas(16) uint8_t xmm[16][16];
+} cpu_t;
+
+typedef void (*lifted_fn)(cpu_t *);
+
+// ---- memory -------------------------------------------------------------------------------
+#define LD8(a)  (*(const uint8_t *)(uintptr_t)(a))
+#define LD16(a) ({ uint16_t _v; memcpy(&_v, (const void *)(uintptr_t)(a), 2); _v; })
+#define LD32(a) ({ uint32_t _v; memcpy(&_v, (const void *)(uintptr_t)(a), 4); _v; })
+#define LD64(a) ({ uint64_t _v; memcpy(&_v, (const void *)(uintptr_t)(a), 8); _v; })
+#define ST8(a, v)  (*(uint8_t *)(uintptr_t)(a) = (uint8_t)(v))
+#define ST16(a, v) do { uint16_t _v = (uint16_t)(v); memcpy((void *)(uintptr_t)(a), &_v, 2); } while (0)
+#define ST32(a, v) do { uint32_t _v = (uint32_t)(v); memcpy((void *)(uintptr_t)(a), &_v, 4); } while (0)
+#define ST64(a, v) do { uint64_t _v = (uint64_t)(v); memcpy((void *)(uintptr_t)(a), &_v, 8); } while (0)
+
+// ---- lazy flags -----------------------------------------------------------------------------
+// The lifter records the last flag-setting operation in locals (kind, operands, result, size);
+// clang folds the kind away, so `cmp a, b` + `jb` ends up as a plain `a < b`.
+enum { FK_ADD, FK_SUB, FK_LOGIC, FK_INC, FK_DEC, FK_SHL, FK_SHR, FK_SAR, FK_NEG, FK_MUL, FK_CF };
+
+static inline uint64_t fmask(int sz) { return sz == 8 ? ~0ull : (1ull << (sz * 8)) - 1; }
+static inline int fsign(uint64_t v, int sz) { return (int)((v >> (sz * 8 - 1)) & 1); }
+
+static inline int f_zf(int k, uint64_t a, uint64_t b, uint64_t r, int sz) {
+    (void)k; (void)a; (void)b;
+    return (r & fmask(sz)) == 0;
+}
+static inline int f_sf(int k, uint64_t a, uint64_t b, uint64_t r, int sz) {
+    (void)k; (void)a; (void)b;
+    return fsign(r, sz);
+}
+// For INC/DEC (which keep CF) the lifter passes the carry to keep in b.
+static inline int f_cf(int k, uint64_t a, uint64_t b, uint64_t r, int sz) {
+    uint64_t m = fmask(sz);
+    switch (k) {
+    case FK_ADD: return (r & m) < (a & m);
+    case FK_SUB: return (a & m) < (b & m);
+    case FK_NEG: return (a & m) != 0;
+    case FK_INC: case FK_DEC: case FK_CF: return (int)b;
+    case FK_SHL: return b ? (int)((a >> (sz * 8 - b)) & 1) : 0;
+    case FK_SHR: case FK_SAR: return b ? (int)((a >> (b - 1)) & 1) : 0;
+    case FK_MUL: return (int)b;              // the lifter computes overflow for imul
+    default: return 0;
+    }
+}
+static inline int f_of(int k, uint64_t a, uint64_t b, uint64_t r, int sz) {
+    switch (k) {
+    case FK_ADD: return fsign((a ^ r) & (b ^ r), sz);
+    case FK_SUB: return fsign((a ^ b) & (a ^ r), sz);
+    case FK_INC: return (r & fmask(sz)) == (1ull << (sz * 8 - 1));
+    case FK_DEC: return (a & fmask(sz)) == (1ull << (sz * 8 - 1));
+    case FK_NEG: return (a & fmask(sz)) == (1ull << (sz * 8 - 1));
+    case FK_SHL: return b == 1 ? fsign(r, sz) ^ (int)((a >> (sz * 8 - 1)) & 1) : 0;
+    case FK_SHR: return b == 1 ? fsign(a, sz) : 0;
+    case FK_MUL: return (int)b;
+    default: return 0;
+    }
+}
+static inline int f_pf(int k, uint64_t a, uint64_t b, uint64_t r, int sz) {
+    (void)k; (void)a; (void)b; (void)sz;
+    return !(__builtin_popcount((unsigned)(r & 0xff)) & 1);
+}
+
+#define FL fk, fa, fb, fr, fsz
+#define CC_O  (f_of(FL))
+#define CC_NO (!f_of(FL))
+#define CC_B  (f_cf(FL))
+#define CC_AE (!f_cf(FL))
+#define CC_E  (f_zf(FL))
+#define CC_NE (!f_zf(FL))
+#define CC_BE (f_cf(FL) || f_zf(FL))
+#define CC_A  (!f_cf(FL) && !f_zf(FL))
+#define CC_S  (f_sf(FL))
+#define CC_NS (!f_sf(FL))
+#define CC_P  (f_pf(FL))
+#define CC_NP (!f_pf(FL))
+#define CC_L  (f_sf(FL) != f_of(FL))
+#define CC_GE (f_sf(FL) == f_of(FL))
+#define CC_LE (f_zf(FL) || f_sf(FL) != f_of(FL))
+#define CC_G  (!f_zf(FL) && f_sf(FL) == f_of(FL))
+
+// ---- calls ----------------------------------------------------------------------------------
+// Every call from lifted code, direct or indirect, and every tail jump out of a function. On
+// entry the return address is on the stack (c->gpr[RSP] points at it); on return it has been
+// popped, as after a real `ret`. Runs the lifted function for `target` if there is one, else
+// the original machine code (rt/call_native_x86.S).
+void rt_call(cpu_t *c, uint64_t target);
+// Calls original x86-64 code with exactly the registers in c (c->gpr[RSP] is the stack pointer
+// before the call), and stores the registers it returns with back into c.
+void call_native(cpu_t *c, uint64_t fn);
+// The lifted functions: generated, sorted by address.
+typedef struct { uint64_t va; lifted_fn fn; } lifted_entry;
+extern const lifted_entry lifted_table[];
+extern const unsigned lifted_count;
