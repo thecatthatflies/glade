@@ -796,40 +796,6 @@ void plugins_wwise_debug(int frame);      // loader/plugins.c
 void bridge_dump_icall_sigs(const char *path);   // callbacks.c
 static const char *obj_name(void *o, char *buf, size_t n);
 static void no_cull_forget_all(void);
-// Aspect ratio: MaintainAspectRatio.LateUpdate clamps Screen.width / Screen.height to between
-// 16:9 and 2.389:1 and boxes its camera to the clamped aspect, so a 16:10 Mac screen got bars
-// above and below. Its `ja` that applies the 16:9 floor becomes two nops: below 16:9 the game then
-// lays everything out for the real aspect, every frame, like it does for ultrawide.
-// GLADE_LETTERBOX=1 keeps the bars.
-#include <sys/mman.h>
-static void glade_patch_aspect_floor(void) {
-    if (getenv("GLADE_LETTERBOX")) return;
-    uint8_t *site = (uint8_t *)(uintptr_t)0x1809f7886;   // comiss xmm1, xmm6; ja +0x0d (1.0.8978.0)
-    static const uint8_t want[] = {0x0f, 0x2f, 0xce, 0x77, 0x0d};
-    if (memcmp(site, want, sizeof want)) { fprintf(stderr, "[moon] aspect floor: code differs, not patched\n"); return; }
-    uintptr_t page = (uintptr_t)site & ~0xfffull;
-    if (mprotect((void *)page, 0x2000, PROT_READ | PROT_WRITE | PROT_EXEC)) return;
-    site[3] = site[4] = 0x90;
-    mprotect((void *)page, 0x2000, PROT_READ | PROT_EXEC);
-    fprintf(stderr, "[moon] aspect floor removed: the picture fills screens narrower than 16:9\n");
-}
-
-// With the floor gone the game keeps each camera's vertical field of view, so on a screen narrower
-// than 16:9 the sides of the view are cut, and with them the menus and HUD, which are part of the
-// scene. Keep a 16:9 screen's horizontal view instead ("vert+"): widen the vertical field of
-// view by the ratio of the aspects, so the screen shows a little more above and below.
-static void (*real_set_fov)(void *, float);
-static WINAPI void ov_set_fov(void *cam, float fov) {
-    MAC(cam_aspect, float (*)(void *), "Camera::get_aspect");
-    const float standard = 16.0f / 9.0f;
-    float a = cam_aspect ? cam_aspect(cam) : standard;
-    if (!getenv("GLADE_LETTERBOX") && a > 0.5f && a < standard - 0.001f && fov > 0 && fov < 179) {
-        float half = fov * 0.5f * (float)M_PI / 180.0f;
-        fov = 2.0f * atanf(tanf(half) * standard / a) * 180.0f / (float)M_PI;
-    }
-    real_set_fov(cam, fov);
-}
-
 static int g_frame;                        // frames seen by frame_timings_capture
 static WINAPI void frame_timings_capture(void) {
     static int parsed, frames[64], nframes;
@@ -850,7 +816,7 @@ static WINAPI void frame_timings_capture(void) {
         fprintf(stderr, "[moon] frame %d: IsFormatSupported(R32_UInt, Render) = %d\n", frame, fs(37, 3));
     }
     g_frame = ++frame;
-    if (frame == 1) { glade_no_app_nap(); glade_patch_aspect_floor(); }
+    if (frame == 1) glade_no_app_nap();
     no_cull_forget_all();
     const char *setg = getenv("GLADE_SET_GLOBAL");     // "name=x,y,z,w;...": debugging, force shader globals
     if (setg) {
@@ -1722,13 +1688,11 @@ static WINAPI int tr_pass_name_init(void *name) {   // GLADE_TRACE_PASSNAMES: sh
     fprintf(stderr, "[moon] ShaderPassName '%s' = %d\n", a, id);
     return id;
 }
-// Screen.resolutions: the Mac player lists only the desktop's current mode, in points (1800x1169
-// on a MacBook set to "more space"), and the game's options menu keeps only sizes it can label 16:9,
-// 16:10, 5:4, 4:3 or 21:9. List instead every mode the display offers, in points and in pixels, up
-// to the panel's native pixel size (3024x1964 on a 14" MacBook Pro), the fullscreen area's own
-// size (below the notch, in points and backing pixels: the one that needs no scaling by the
-// player), plus the standard sizes of those ratios that fit. In fullscreen the player renders at
-// the chosen size and scales it to that area.
+// Screen.resolutions: the Mac player lists only the desktop's current mode, in points. The game is
+// laid out for 16:9 (wider is fine, narrower is boxed to 16:9 and its UI isn't built for it), so
+// offer 16:9 sizes: the widest that fits the fullscreen area (below the notch, in backing pixels:
+// 3600x2025 on a 14" MacBook Pro in "more space", drawn 1:1 with bars above and below), one as wide
+// as the panel's native pixels, and the standard ones that fit. The game adds its own 21:9 sizes.
 int glade_display_sizes(int (*sizes)[2], int max, int *native_w, int *native_h);   // display.m
 void glade_fullscreen_size(int *pt_w, int *pt_h, int *px_w, int *px_h);            // display.m
 static void *(*real_get_resolutions)(void);
@@ -1738,35 +1702,22 @@ static WINAPI void *ov_get_resolutions(void) {
     DLL(get_class, void *(WINAPI *)(void *), "il2cpp_object_get_class");
     DLL(elem_class, void *(WINAPI *)(void *), "il2cpp_class_get_element_class");
     DLL(array_new, uint8_t *(WINAPI *)(void *, uintptr_t), "il2cpp_array_new");
-    static const int std_sizes[][2] = {
-        {3840, 2160}, {2560, 1440}, {1920, 1080}, {1600, 900}, {1366, 768}, {1280, 720},     // 16:9
-        {2880, 1800}, {2560, 1600}, {1920, 1200}, {1680, 1050}, {1440, 900}, {1280, 800},    // 16:10
-        {1280, 1024},                                                                         // 5:4
-        {1600, 1200}, {1400, 1050}, {1024, 768},                                              // 4:3
-    };
-    size_t n = *(size_t *)(arr + 24);
-    int maxw = 0, maxh = 0, hz = 0;
-    for (size_t i = 0; i < n; i++) {
-        int32_t *r = (int32_t *)(arr + 32 + 12 * i);
-        if (r[0] * r[1] > maxw * maxh) { maxw = r[0]; maxh = r[1]; hz = r[2]; }
-    }
-    int modes[96][2], native_w = 0, native_h = 0;
-    int nmodes = glade_display_sizes(modes, 96, &native_w, &native_h);
-    if (native_w * native_h > maxw * maxh) { maxw = native_w; maxh = native_h; }
-    int fs_pt_w, fs_pt_h, fs_px_w, fs_px_h;          // the fullscreen area below the notch
+    static const int std_sizes[][2] = {{3840, 2160}, {3200, 1800}, {2560, 1440}, {1920, 1080}, {1600, 900}, {1366, 768}, {1280, 720}};
+    int32_t hz = arr && *(size_t *)(arr + 24) ? ((int32_t *)(arr + 32))[2] : 0;
+    int modes[96][2], native_w = 0, native_h = 0, fs_pt_w, fs_pt_h, fs_px_w, fs_px_h;
+    glade_display_sizes(modes, 96, &native_w, &native_h);
     glade_fullscreen_size(&fs_pt_w, &fs_pt_h, &fs_px_w, &fs_px_h);
-    if (fs_px_w * fs_px_h > maxw * maxh) { maxw = fs_px_w; maxh = fs_px_h; }
-    enum { MAX = 128 };
+    int maxw = fs_px_w > native_w ? fs_px_w : native_w, maxh = fs_px_h > native_h ? fs_px_h : native_h;
+    enum { MAX = 32 };
     int32_t out[MAX][3];
     size_t m = 0;
 #define ADD(w, h) do { int dup_ = 0; for (size_t j_ = 0; j_ < m; j_++) dup_ |= out[j_][0] == (w) && out[j_][1] == (h); \
                        if (!dup_ && m < MAX && (w) >= 1024 && (w) <= maxw && (h) <= maxh) { out[m][0] = (w); out[m][1] = (h); out[m][2] = hz; m++; } } while (0)
-    ADD(fs_px_w, fs_px_h);                           // sharpest: the fullscreen backing size, 1:1
-    ADD(fs_pt_w, fs_pt_h);
-    for (size_t i = 0; i < n; i++) { int32_t *r = (int32_t *)(arr + 32 + 12 * i); ADD(r[0], r[1]); }
-    for (int i = 0; i < nmodes; i++) ADD(modes[i][0], modes[i][1]);
+    if (fs_px_w % 16 == 0) ADD(fs_px_w, fs_px_w / 16 * 9);            // the fullscreen width, 1:1
+    if (native_w % 16 == 0) ADD(native_w, native_w / 16 * 9);         // the panel's width
     for (size_t k = 0; k < sizeof std_sizes / sizeof *std_sizes; k++) ADD(std_sizes[k][0], std_sizes[k][1]);
 #undef ADD
+    if (!m) return arr;
     uint8_t *res = array_new(elem_class(get_class(arr)), m);
     if (!res) return arr;
     for (size_t i = 0; i < m; i++)                  // smallest first, as Unity lists them
@@ -1779,7 +1730,6 @@ static WINAPI void *ov_get_resolutions(void) {
 }
 
 void *moon_wrap_icall(const char *name, void *mac_fn) {
-    if (!strcmp(name, "UnityEngine.Camera::set_fieldOfView")) { real_set_fov = mac_fn; return (void *)ov_set_fov; }
     if (!strcmp(name, "UnityEngine.Screen::get_resolutions")) { real_get_resolutions = mac_fn; return (void *)ov_get_resolutions; }
     if (getenv("GLADE_TRACE_PASSNAMES") && !strcmp(name, "UnityEngine.Experimental.Rendering.ShaderPassName::Init")) {
         real_pass_name_init = mac_fn; return (void *)tr_pass_name_init;
