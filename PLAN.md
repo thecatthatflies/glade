@@ -244,3 +244,23 @@ changes nothing). The uber vertex shaders do Moon's slice selection in clip spac
 `_LayeredRender` = (zFar - zNear, zNear, zFar, expand), which `setSlicingParams` sets per slice;
 the logo (z = -6.0) falls inside slice 2 (-10.2..10.5). Next: find whether the logo's draw
 reaches the GPU at all (a GPU capture or a per-draw counter), then which uber variant it uses.
+
+### 2026-11-28: the intro and the title screen render
+Four bugs stood between the culled-in logo and the screen, found with a Metal-level tracer
+(`WISPS_MTL_TRACE`: draws, pipelines, render passes, bound buffers and textures, Metal sources):
+- Constant buffers: Unity's reflection lists only used variables, at their offsets in a buffer
+  with unused ones in between; the rebuilt RDEF gave HLSLcc just those, so Metal structs were
+  packed tight and read the wrong bytes. Moon's uber shaders saw a zero atlas rect, colour and
+  alpha cutoff and discarded everything. The RDEF now pads the gaps.
+- `CommandBuffer.ClearRenderTarget_Injected` takes Moon's `ClearFlags`, not the stock pair of
+  bools; forwarded unchanged, the depth-only clear before the overlay pass wiped the frame. A
+  shim translates the flags.
+- The Metal `sourceMap` kept vertex channels HLSLcc had dropped (TEXCOORD4 on uber shaders), so
+  the engine built a vertex descriptor with attribute -1 and Metal asserted when the title screen
+  loaded. It is now derived from the mapped channels.
+- Smaller converter fixes Metal validation flagged: structured buffer element sizes, integer
+  texture return types, and texture dimensions in Unity's numbering.
+The Xbox Game Studios logo, the Moon Studios logo video and the title screen's Spirit Tree scene
+now render with lighting, bloom and depth of field, at about 240 fps through the logos. Still
+missing on the title screen: its logo text and menu, and a dark band along the bottom. Next:
+the title screen UI, then input to get past it.
