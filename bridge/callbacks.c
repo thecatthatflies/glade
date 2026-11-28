@@ -175,3 +175,20 @@ BRIDGE_EXPORT void il2cpp_profiler_install_gc(Il2CppProfileGCFunc f, Il2CppProfi
 BRIDGE_EXPORT void il2cpp_profiler_install_fileio(Il2CppProfileFileIOFunc f) { (void)f; }
 BRIDGE_EXPORT void il2cpp_profiler_install_thread(Il2CppProfileThreadFunc a, Il2CppProfileThreadFunc b) { (void)a; (void)b; }
 BRIDGE_EXPORT void il2cpp_unity_install_unitytls_interface(const void *tls) { (void)tls; }
+
+// ---- class lookups ---------------------------------------------------------------------------
+// Handwritten so misses can be traced: WISPS_TRACE_CLASS_MISSES=1 logs every namespace.name the
+// player asks for and the DLL doesn't have (how MonoScripts are resolved to classes).
+const char *il2cpp_image_get_name(const Il2CppImage *image);
+BRIDGE_EXPORT Il2CppClass *il2cpp_class_from_name(const Il2CppImage *image, const char *namespaze, const char *name) {
+    static Il2CppClass *(WINAPI *fp)(const Il2CppImage *, const char *, const char *);
+    static int trace = -1;
+    if (!fp) fp = bridge_resolve("il2cpp_class_from_name");
+    bridge_enter();
+    Il2CppClass *k = fp(image, namespaze, name);
+    if (trace < 0) trace = getenv("WISPS_TRACE_CLASS_MISSES") != NULL;
+    if (!k && trace)
+        fprintf(stderr, "[class] miss %s: %s%s%s\n", image ? il2cpp_image_get_name(image) : "?",
+                namespaze ? namespaze : "", namespaze && *namespaze ? "." : "", name ? name : "?");
+    return k;
+}

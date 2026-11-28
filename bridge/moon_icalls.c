@@ -756,8 +756,10 @@ void moon_register_icalls(void (WINAPI *add)(const char *, void *)) {
 // WISPS_SCREENSHOT=<png path>@<frame>[,<frame>...] saves those frames with
 // ScreenCapture.CaptureScreenshot ("%d" in the path becomes the frame number). The window itself
 // can be hidden by Stage Manager or another Space; a screenshot from outside can't see it.
+static int g_frame;                        // frames seen by frame_timings_capture
 static WINAPI void frame_timings_capture(void) {
-    static int frame, parsed, frames[64], nframes;
+    static int parsed, frames[64], nframes;
+    int frame = g_frame;
     static char path[1024];
     if (!parsed) {
         parsed = 1;
@@ -773,7 +775,7 @@ static WINAPI void frame_timings_capture(void) {
         MAC(fs, bool (*)(int, int), "SystemInfo::IsFormatSupported");
         fprintf(stderr, "[moon] frame %d: IsFormatSupported(R32_UInt, Render) = %d\n", frame, fs(37, 3));
     }
-    ++frame;
+    g_frame = ++frame;
     for (int i = 0; i < nframes; i++) {
         if (frames[i] != frame) continue;
         char file[1100];
@@ -829,13 +831,166 @@ static WINAPI void ov_cull(uint8_t *moon_params, void *render_loop, uint8_t *moo
     *(void **)(moon_results + 0x30) = results[4];
 }
 
+// ---- frame trace ----------------------------------------------------------------------------
+// WISPS_TRACE_FRAME=<n>: log the blits and draws issued during frame n (and n+1): material and
+// shader names and render targets, to see which pass produces what reaches the screen.
+static int trace_frame = -2;
+static bool tracing(void) {
+    if (trace_frame == -2) { const char *e = getenv("WISPS_TRACE_FRAME"); trace_frame = e ? atoi(e) : -1; }
+    return trace_frame >= 0 && (g_frame == trace_frame || g_frame == trace_frame + 1);
+}
+static void utf16_to(const void *str, char *out, size_t n) {
+    size_t i = 0;
+    if (str) {
+        int len = *(const int32_t *)((const uint8_t *)str + 16);
+        const uint16_t *c = (const uint16_t *)((const uint8_t *)str + 20);
+        for (; i + 1 < n && (int)i < len; i++) out[i] = c[i] < 128 ? (char)c[i] : '?';
+    }
+    out[i] = 0;
+}
+static const char *obj_name(void *o, char *buf, size_t n) {
+    MAC(get_name, void *(*)(void *), "Object::GetName");
+    if (!o) { snprintf(buf, n, "null"); return buf; }
+    utf16_to(get_name(o), buf, n);
+    return buf;
+}
+static const char *mat_desc(void *m, char *buf, size_t n) {
+    MAC(get_shader, void *(*)(void *), "Material::get_shader");
+    char a[128], b[160];
+    if (!m) { snprintf(buf, n, "no material"); return buf; }
+    snprintf(buf, n, "%s [%s]", obj_name(m, a, sizeof a), obj_name(get_shader(m), b, sizeof b));
+    return buf;
+}
+static const char *rtid_desc(const int32_t *id, char *buf, size_t n) {   // RenderTargetIdentifier
+    if (!id) { snprintf(buf, n, "null"); return buf; }
+    if (id[0] == -2 && id[2]) {                // a RenderTexture by instance ID: name, size, format
+        MAC(find, void *(*)(int), "Object::FindObjectFromInstanceID");
+        MAC(fmt, int (*)(void *), "RenderTexture::get_format");
+        MAC(w, int (*)(void *), "Texture::GetDataWidth");
+        MAC(h, int (*)(void *), "Texture::GetDataHeight");
+        void *rt = find(id[2]);
+        char nm[96];
+        if (rt) { snprintf(buf, n, "rt %d '%s' %dx%d format %d", id[2], obj_name(rt, nm, sizeof nm), w(rt), h(rt), fmt(rt)); return buf; }
+    }
+    snprintf(buf, n, "rt(type %d name %d inst %d)", id[0], id[1], id[2]);
+    return buf;
+}
+static void (*real_cb_blit_tex)(void *, void *, void *, void *, int, void *, void *);
+static WINAPI void tr_cb_blit_tex(void *cb, void *tex, int32_t *dst, void *mat, int pass, void *scale, void *offset) {
+    if (tracing()) { char a[128], b[64], c[300];
+        fprintf(stderr, "[trace %d] cb.Blit tex %s -> %s with %s pass %d\n", g_frame, obj_name(tex, a, sizeof a), rtid_desc(dst, b, sizeof b), mat_desc(mat, c, sizeof c), pass); }
+    real_cb_blit_tex(cb, tex, dst, mat, pass, scale, offset);
+}
+static void (*real_cb_blit_id)(void *, void *, void *, void *, int, void *, void *);
+static WINAPI void tr_cb_blit_id(void *cb, int32_t *src, int32_t *dst, void *mat, int pass, void *scale, void *offset) {
+    if (tracing()) { char a[64], b[64], c[300];
+        fprintf(stderr, "[trace %d] cb.Blit %s -> %s with %s pass %d\n", g_frame, rtid_desc(src, a, sizeof a), rtid_desc(dst, b, sizeof b), mat_desc(mat, c, sizeof c), pass); }
+    real_cb_blit_id(cb, src, dst, mat, pass, scale, offset);
+}
+static void (*real_blit_mat)(void *, void *, void *, int, bool);
+static WINAPI void tr_blit_mat(void *src, void *dst, void *mat, int pass, bool set_rt) {
+    if (tracing()) { char a[128], b[128], c[300];
+        fprintf(stderr, "[trace %d] Graphics.Blit %s -> %s with %s pass %d\n", g_frame, obj_name(src, a, sizeof a), obj_name(dst, b, sizeof b), mat_desc(mat, c, sizeof c), pass); }
+    real_blit_mat(src, dst, mat, pass, set_rt);
+}
+static void (*real_blit2)(void *, void *);
+static WINAPI void tr_blit2(void *src, void *dst) {
+    if (tracing()) { char a[128], b[128];
+        fprintf(stderr, "[trace %d] Graphics.Blit %s -> %s\n", g_frame, obj_name(src, a, sizeof a), obj_name(dst, b, sizeof b)); }
+    real_blit2(src, dst);
+}
+static void (*real_cb_draw_mesh)(void *, void *, void *, void *, int, int, void *);
+static WINAPI void tr_cb_draw_mesh(void *cb, void *mesh, void *m4, void *mat, int sub, int pass, void *props) {
+    if (tracing()) { char a[128], c[300];
+        fprintf(stderr, "[trace %d] cb.DrawMesh %s with %s pass %d\n", g_frame, obj_name(mesh, a, sizeof a), mat_desc(mat, c, sizeof c), pass); }
+    real_cb_draw_mesh(cb, mesh, m4, mat, sub, pass, props);
+}
+static void (*real_cb_draw_proc)(void *, void *, void *, int, int, int, int, void *);
+static WINAPI void tr_cb_draw_proc(void *cb, void *m4, void *mat, int pass, int topo, int vc, int ic, void *props) {
+    const char *skip = getenv("WISPS_SKIP_PASS");      // "<shader>:<pass>[,...]": debugging, drop those draws
+    if (skip && mat) {
+        char c[300], want[300];
+        MAC(get_shader, void *(*)(void *), "Material::get_shader");
+        obj_name(get_shader(mat), c, sizeof c);
+        snprintf(want, sizeof want, "%s:%d", c, pass);
+        for (const char *q = skip; q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL)   // comma list
+            if (!strncmp(q, want, strlen(want)) && (q[strlen(want)] == ',' || !q[strlen(want)])) return;
+    }
+    const char *show = getenv("WISPS_SHOW_RT");        // "<RenderTexture instance id>": debugging
+    if (show && mat) {                                  // show that render texture in the final blit
+        char c[160];
+        MAC(get_shader, void *(*)(void *), "Material::get_shader");
+        if (!strcmp(obj_name(get_shader(mat), c, sizeof c), "Hidden/BlitCopyTriFinal")) {
+            MAC(find, void *(*)(int), "Object::FindObjectFromInstanceID");
+            MAC(prop_id, int (*)(void *), "Shader::PropertyToID");
+            MAC(set_tex, void (*)(void *, int, void *), "Material::SetTextureImpl");
+            DLL(string_new, void *(WINAPI *)(const char *), "il2cpp_string_new");
+            void *rt = find(atoi(show));
+            if (rt) set_tex(mat, prop_id(string_new("_MainTex")), rt);
+        }
+    }
+    if (tracing()) { char c[300];
+        fprintf(stderr, "[trace %d] cb.DrawProcedural %d verts with %s pass %d\n", g_frame, vc, mat_desc(mat, c, sizeof c), pass); }
+    real_cb_draw_proc(cb, m4, mat, pass, topo, vc, ic, props);
+}
+static void (*real_cb_set_rt)(void *, void *, int, int, int, int);
+static WINAPI void tr_cb_set_rt(void *cb, int32_t *rt, int a1, int a2, int a3, int a4) {
+    if (tracing()) { char b[64]; fprintf(stderr, "[trace %d] cb.SetRenderTarget %s\n", g_frame, rtid_desc(rt, b, sizeof b)); }
+    real_cb_set_rt(cb, rt, a1, a2, a3, a4);
+}
+static void (*real_draw_renderers)(void *, void *, void *, void *);
+static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *fsettings) {
+    if (getenv("WISPS_DRAW_ALL")) {           // debugging: no layer / rendering-layer filtering
+        ((int32_t *)fsettings)[2] = -1;
+        ((int32_t *)fsettings)[3] = -1;
+    }
+    static int counted = -1;
+    if (tracing() && counted != g_frame) {    // Moon renderer state in the side table
+        counted = g_frame;
+        size_t n = 0, hidden = 0, user_off = 0;
+        os_unfair_lock_lock(&tab_lock);
+        for (size_t i = 0; i < cap; i++) {
+            if (!tab || !tab[i].key) continue;
+            n++;
+            if (tab[i].bits & B_HIDDEN) hidden++;
+            if ((tab[i].bits & B_EN_KNOWN) && !(tab[i].bits & B_USER_EN)) user_off++;
+        }
+        os_unfair_lock_unlock(&tab_lock);
+        fprintf(stderr, "[trace %d] side table: %zu objects, %zu moon-hidden, %zu disabled by scripts\n", g_frame, n, hidden, user_off);
+    }
+    if (tracing()) {
+        const int32_t *f = fsettings;          // FilterRenderersSettings: queue min/max, layerMask, renderingLayerMask
+        const int32_t *passes = (const int32_t *)((const uint8_t *)draw + 0xE0);   // DrawRendererSettings.shaderPassNames
+        fprintf(stderr, "[trace %d] ctx.DrawRenderers cull %p queue %d..%d layers %#x renderingLayers %#x passes %d %d %d flags %#x\n",
+                g_frame, *(void **)filter, f[0], f[1], f[2], f[3], passes[0], passes[1], passes[2],
+                *(const int32_t *)((const uint8_t *)draw + 0x124));
+    }
+    real_draw_renderers(ctx, filter, draw, fsettings);
+}
+static void (*real_exec_cb)(void *, void *, bool);
+static WINAPI void tr_exec_cb(void *ctx, void *cb, bool flag) {
+    if (tracing()) { char a[128]; fprintf(stderr, "[trace %d] ctx.ExecuteCommandBuffer %s\n", g_frame, obj_name(NULL, a, sizeof a)); }
+    real_exec_cb(ctx, cb, flag);
+}
+
 void wisps_fix_metal_format_caps(void);   // bridge.c
 static void (*real_rt_create)(void *);
 static WINAPI void ov_rt_create(void *rt) {
     wisps_fix_metal_format_caps();             // once, now that the graphics device exists
     real_rt_create(rt);
 }
+#define TRACE_WRAP(n, real, fn) \
+    if ((getenv("WISPS_TRACE_FRAME") || getenv("WISPS_SKIP_PASS") || getenv("WISPS_SHOW_RT") || getenv("WISPS_DRAW_ALL")) && !strcmp(name, n)) { real = mac_fn; return (void *)fn; }
 void *moon_wrap_icall(const char *name, void *mac_fn) {
+    TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::Blit_Texture_Injected", real_cb_blit_tex, tr_cb_blit_tex)
+    TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::Blit_Identifier_Injected", real_cb_blit_id, tr_cb_blit_id)
+    TRACE_WRAP("UnityEngine.Graphics::Internal_BlitMaterial", real_blit_mat, tr_blit_mat)
+    TRACE_WRAP("UnityEngine.Graphics::Blit2", real_blit2, tr_blit2)
+    TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::Internal_DrawMesh_Injected", real_cb_draw_mesh, tr_cb_draw_mesh)
+    TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::Internal_DrawProcedural_Injected", real_cb_draw_proc, tr_cb_draw_proc)
+    TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::SetRenderTargetSingle_Internal_Injected", real_cb_set_rt, tr_cb_set_rt)
+    TRACE_WRAP("UnityEngine.Experimental.Rendering.ScriptableRenderContext::DrawRenderers_Internal_Injected", real_draw_renderers, tr_draw_renderers)
+    TRACE_WRAP("UnityEngine.Experimental.Rendering.ScriptableRenderContext::ExecuteCommandBuffer_Internal_Injected", real_exec_cb, tr_exec_cb)
     if (!strcmp(name, "UnityEngine.RenderTexture::Internal_Create")) { real_rt_create = mac_fn; return (void *)ov_rt_create; }
     if (!strcmp(name, "UnityEngine.Experimental.Rendering.CullResults::GetCullingParameters_Internal")) {
         real_get_cull_params = mac_fn; return (void *)ov_get_cull_params;
