@@ -264,3 +264,12 @@ The Xbox Game Studios logo, the Moon Studios logo video and the title screen's S
 now render with lighting, bloom and depth of field, at about 240 fps through the logos. Still
 missing on the title screen: its logo text and menu, and a dark band along the bottom. Next:
 the title screen UI, then input to get past it.
+
+### 2026-11-28: the full title screen
+The title screen's logo and "Press any key" prompt live on the GUI layer (8) near the world
+origin, far from the game camera. Moon's cameras have a `noCullingMask` (the game camera's is
+0x100) for layers its culling never frustum-culls; the overlay pass after post-processing then
+draws them with the GUI camera's matrices. Stock culling dropped them. The culling shim now
+culls those layers a second time inside a huge frustum and hands that result to DrawRenderers
+calls limited to them. The title screen is complete except for a dark band along the bottom,
+running at about 65 fps under Rosetta. Next: input, to get past "Press any key".
