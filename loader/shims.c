@@ -229,6 +229,10 @@ static void *plugin_proc(void *mod, const char *name) {
         mprotect(p, 4096, PROT_READ | PROT_EXEC);
         ret0_stub = p;
     }
+    if (!strncmp(name, "g_", 2)) {            // a data export (Wwise's g_pAKPluginList): there is none
+        fprintf(stderr, "[plugin] %s!%s -> NULL (data)\n", i < (uintptr_t)plugin_count ? plugin_names[i] : "?", name);
+        return NULL;
+    }
     fprintf(stderr, "[plugin] %s!%s -> returns 0\n", i < (uintptr_t)plugin_count ? plugin_names[i] : "?", name);
     return ret0_stub;
 }

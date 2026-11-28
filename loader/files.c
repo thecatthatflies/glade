@@ -81,7 +81,17 @@ void win_path_to_mac(const WCHAR *w, char *out, size_t cap) {
         for (char *c = out; *c; c++) if (*c == '\\') *c = '/';
         return;
     }
-    snprintf(out, cap, "%s", p);
+    // Code written for Windows sometimes trims leading separators (Wwise's FixSlashes), harmless
+    // before a drive letter but it turns "/Users/..." into the relative "Users\...". A relative
+    // path starting with one of macOS's top-level folders gets its root back.
+    static const char *const roots[] = {"Users", "Volumes", "Applications", "Library", "System", "private", "tmp", "var", "opt", NULL};
+    int rootless = 0;
+    if (p[0] != '\\' && p[0] != '/')
+        for (int i = 0; roots[i]; i++) {
+            size_t n = strlen(roots[i]);
+            if (!strncmp(p, roots[i], n) && (p[n] == '\\' || p[n] == '/')) rootless = 1;
+        }
+    snprintf(out, cap, "%s%s", rootless ? "/" : "", p);
     for (char *c = out; *c; c++) if (*c == '\\') *c = '/';
 }
 

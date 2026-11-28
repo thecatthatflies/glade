@@ -1,5 +1,5 @@
-// WISPS_PRESS_KEY="<frame>:<mac key code>[,<frame>:<key code>...]": debugging, press and release
-// a key at those frames by posting key events into the player's own AppKit event queue, so input
+// WISPS_PRESS_KEY="<frame>:<mac key code>[:<frames held>][,...]": debugging, press and release a
+// key at those frames (held 6 frames unless given) by posting key events into the player's own AppKit event queue, so input
 // can be tested without the window having focus or anything touching the user's keyboard.
 // Key codes are macOS virtual key codes (36 Return, 49 Space, 53 Escape, 123-126 arrows).
 #import <AppKit/AppKit.h>
@@ -24,7 +24,9 @@ void wisps_keys_tick(int frame) {
         const char *colon = strchr(q, ':');
         if (!colon) break;
         unsigned short code = (unsigned short)atoi(colon + 1);
+        const char *colon2 = strchr(colon + 1, ':'), *comma = strchr(colon + 1, ',');
+        int hold = colon2 && (!comma || colon2 < comma) ? atoi(colon2 + 1) : 6;   // optional :<frames held>
         if (frame == f) { post(code, YES); fprintf(stderr, "[keys] frame %d: key %u down\n", frame, code); }
-        if (frame == f + 6) { post(code, NO); fprintf(stderr, "[keys] frame %d: key %u up\n", frame, code); }
+        if (frame == f + hold) { post(code, NO); fprintf(stderr, "[keys] frame %d: key %u up\n", frame, code); }
     }
 }

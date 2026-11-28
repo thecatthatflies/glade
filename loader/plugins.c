@@ -73,6 +73,7 @@ typedef void (WINAPI *tls_callback_fn)(void *module, DWORD reason, void *reserve
 // for real (the caller then hands out a stand-in), or (void *)-1 if it is "not installed".
 void *plugins_load(const char *file) {
     if (!strncasecmp(file, "XAudio2", 7)) return (void *)-1;   // no audio device yet
+    if (!strncasecmp(file, "MSSpatial", 9)) return (void *)-1; // Windows Sonic spatial audio: not on macOS
     if (!wants_real(file)) return NULL;
     char base[64];
     snprintf(base, sizeof base, "%s", file);
@@ -127,10 +128,34 @@ static plugin_module *by_base(const void *mod) {
     return NULL;
 }
 
+// Wwise's Unity integration builds its paths from Application.streamingAssetsPath and then trims
+// leading backslashes (AkBasePathGetter.FixSlashes), harmless with Windows' "C:\..." paths but
+// on macOS "/Users/..." becomes the relative "Users\...", so Wwise never found its SoundBanks
+// (and with no banks, events never end, which stalls timelines waiting on voice lines). These
+// wrappers put the root back on paths that lost it.
+typedef int (WINAPI *path_fn)(const WCHAR *);
+static path_fn real_set_base_path, real_add_base_path, real_set_decoded_bank_path;
+static const WCHAR *rooted(const WCHAR *p, WCHAR *buf, size_t n) {
+    if (!p || !p[0] || p[0] == '\\' || p[0] == '/' || (p[0] && p[1] == ':')) return p;
+    size_t i = 0;
+    buf[i++] = '\\';
+    for (; p[i - 1] && i + 1 < n; i++) buf[i] = p[i - 1];
+    buf[i] = 0;
+    return buf;
+}
+static WINAPI int set_base_path(const WCHAR *p) { WCHAR b[1024]; return real_set_base_path(rooted(p, b, 1024)); }
+static WINAPI int add_base_path(const WCHAR *p) { WCHAR b[1024]; return real_add_base_path(rooted(p, b, 1024)); }
+static WINAPI int set_decoded_bank_path(const WCHAR *p) { WCHAR b[1024]; return real_set_decoded_bank_path(rooted(p, b, 1024)); }
+
 void *plugins_export(void *mod, const char *name, int *is_plugin) {
     plugin_module *m = by_base(mod);
     *is_plugin = m != NULL;
-    return m ? pe_export(&m->img, name) : NULL;
+    void *fn = m ? pe_export(&m->img, name) : NULL;
+    if (!fn) return fn;
+    if (!strcmp(name, "CSharp_SetBasePath")) { real_set_base_path = fn; return (void *)set_base_path; }
+    if (!strcmp(name, "CSharp_AddBasePath")) { real_add_base_path = fn; return (void *)add_base_path; }
+    if (!strcmp(name, "CSharp_SetDecodedBankPath")) { real_set_decoded_bank_path = fn; return (void *)set_decoded_bank_path; }
+    return fn;
 }
 
 void *plugins_handle_by_name(const char *file) {
