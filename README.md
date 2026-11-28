@@ -51,9 +51,13 @@ Not working yet: graphics output, audio (Wwise), controllers, saves, the install
   for the Metal shader data. The converted data is APFS-cloned from your install, so it takes
   almost no extra space.
 - Your own copy of the game: the Microsoft Store / Xbox app PC version, package
-  `Microsoft.Patagonia` 1.0.8978.0. The Xbox app installs it as a plain folder (with
-  `GameAssembly.dll` and `oriandthewillofthewisps-pc_Data`); copy that folder to your Mac. Other
-  versions (such as Steam) are untested.
+  `Microsoft.Patagonia` 1.0.8978.0. The Xbox app installs it as a plain folder of readable files
+  (with `GameAssembly.dll` and `oriandthewillofthewisps-pc_Data`); copy that folder to your Mac.
+  Before anything is built, `tools/check_game.py` checks your copy: the game code
+  (`GameAssembly.dll`, `global-metadata.dat`) must be readable as it is on disk and match the
+  supported version by SHA-256. Encrypted or protected installs are not
+  supported, and nothing here decrypts or works around copy protection. Other versions (such as
+  Steam) are untested; `WISPS_ALLOW_UNTESTED=1` lets you try one anyway.
 - From [Unity's download archive](https://unity.com/releases/editor/archive), version
   **2018.4.24f1**: the macOS editor installer (`Unity-2018.4.24f1.pkg`) and Mac Build Support
   (IL2CPP) (`UnitySetup-Mac-IL2CPP-Support-for-Editor-2018.4.24f1.pkg`). They are only unpacked,
@@ -108,6 +112,24 @@ share `build/WotW.app` (it holds converted game data and Unity's player).
 The analysis tools (`tools/fieldorder.py`, `tools/windis.py`, `loader/wisps-loader`) look for
 copies of the game's `GameAssembly.dll` and `UnityPlayer.dll` in `game-files/`, which git
 ignores.
+
+## Legal
+
+- This repository contains no game content: no game code, executables, artwork, sound, video or
+  data, and nothing extracted, decompiled or converted from them, in the files or in the git
+  history. Everything made from your copy (converted data, Metal shaders, the app) is generated on
+  your Mac into `build/`, which git ignores.
+- Bring your own legally obtained copy of the PC game. What you build is for you alone: never
+  share or upload it.
+- No copy protection is circumvented. The tools read your installed files as they are; they don't
+  decrypt, crack or patch any protection or license check. The Xbox services the Windows version
+  uses (sign-in, achievements, cloud saves) are simply reported as unavailable.
+- Unity's macOS player is Unity's software: you download it from Unity yourself, and this project
+  never redistributes it.
+- The reverse engineering here is for interoperability: making the game you own run on another
+  operating system.
+- Not affiliated with or endorsed by Moon Studios, Xbox Game Studios or Microsoft. Ori and the
+  Will of the Wisps is a trademark of its owners; no logos or art from the game are used.
 
 ## Credits
 
