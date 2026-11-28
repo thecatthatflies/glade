@@ -72,13 +72,15 @@ def padded(cb):
     return out
 
 
-def build_rdef(sub, shader_version, extra_bindings=(), bind_info=()):
+def build_rdef(sub, shader_version, extra_bindings=(), bind_info=(), texture_returns=None):
     """shader_version: the SHDR/SHEX version token (program type and model).
     extra_bindings: more resource bindings as (name, type, return, dim, samples, bind, count,
     flags) tuples, for what Unity's parameter tables don't describe (compute shaders' UAVs).
     bind_info: (name, stride) of structured buffers; each gets the D3D_CT_RESOURCE_BIND_INFO
     constant buffer reflection describes its element with ("$Element", a uint array), which
-    HLSLcc needs to declare the buffer."""
+    HLSLcc needs to declare the buffer.
+    texture_returns: {bind point: D3D return type} from the shader's declarations; textures
+    default to float, which makes HLSLcc declare integer textures with the wrong data type."""
     textures = [r for r in sub.resources if r.kind == "texture"]
     cbs = {cb.name: cb for cb in sub.cbuffers}
     cb_res = [r for r in sub.resources if r.kind == "cbuffer"]
@@ -97,7 +99,8 @@ def build_rdef(sub, shader_version, extra_bindings=(), bind_info=()):
         bindings.append((samplers[s], SIT_SAMPLER, 0, 0, 0, s, 1, 0))
     for t in textures:
         dim = (SRV_DIM_MS if t.multisampled else SRV_DIM).get(t.dimension, 4)
-        bindings.append((t.name, SIT_TEXTURE, RETURN_FLOAT, dim, 0xFFFFFFFF, t.bind_point, 1, SIF_TEXTURE_COMPONENTS))
+        ret = (texture_returns or {}).get(t.bind_point) or RETURN_FLOAT
+        bindings.append((t.name, SIT_TEXTURE, ret, dim, 0xFFFFFFFF, t.bind_point, 1, SIF_TEXTURE_COMPONENTS))
     for r in sub.resources:
         if r.kind == "buffer":   # StructuredBuffer SRV; stride comes from the dcl in SHDR
             bindings.append((r.name, SIT_STRUCTURED, RETURN_MIXED, SRV_DIM_BUFFER, 0, r.bind_point, 1, 0))

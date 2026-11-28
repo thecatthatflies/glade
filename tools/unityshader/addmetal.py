@@ -67,7 +67,8 @@ def convert_entry(dxbc_entry_bytes):
     dcl = decls(sub.dxbc)
     bind_info = [(r.name, dcl[("t", r.bind_point)]["stride"]) for r in sub.resources
                  if r.kind == "buffer" and dcl.get(("t", r.bind_point), {}).get("stride")]
-    patched = with_rdef(sub.dxbc, build_rdef(sub, ver, bind_info=bind_info))
+    returns = {reg: d["ret"] for (kind, reg), d in dcl.items() if kind == "t" and d["op"] == "resource" and d["ret"]}
+    patched = with_rdef(sub.dxbc, build_rdef(sub, ver, bind_info=bind_info, texture_returns=returns))
     with tempfile.TemporaryDirectory() as d:
         i, o = os.path.join(d, "s.dxbc"), os.path.join(d, "s.metal")
         open(i, "wb").write(patched)
