@@ -150,6 +150,10 @@ def metal_sub_program(d3d_sp, pass_, blob_index, refl):
         if sem in attr:
             chans.append((src, 13 + attr[sem]))
     sp["channels"] = chans
+    # The engine treats every sourceMap bit as a vertex input the program reads and looks up its
+    # Metal attribute; a channel HLSLcc dropped (unused input) would get attribute -1, which
+    # Metal rejects. Keep exactly the channels that have an attribute.
+    sp["sourceMap"] = sum(1 << src for src, _ in chans)
     sp["vectorParams"], sp["matrixParams"], sp["structs"] = [], [], None
     sp.pop("structs")
     ni = lambda n: name_index(pass_, n)  # noqa: E731
@@ -213,7 +217,7 @@ def add_metal(sh, b, workers):
                         off, ln = table[sp["blobIndex"]]
                         metal_index[key] = len(metal_entries)
                         metal_entries.append(metal_blob_entry(d3d_blob[off:off + ln], msp["gpuProgramType"], src, refl,
-                                                              chans, sp["sourceMap"]))
+                                                              chans, msp["sourceMap"]))
                     msp["blobIndex"] = metal_index[key]
                     new.append(msp)
                 p[k]["subPrograms"] = p[k]["subPrograms"] + new
