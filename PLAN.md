@@ -500,3 +500,13 @@ unwind and wiped live frames), a random 10,000-function sample lifts 9,573 funct
 8,851 of them over the originals. the game plays through the intro, menus and into the prologue
 for 150 s without a crash: 17.4 million entries into lifted code, ~120 fps, the same exception
 log as without it. next: all of GameAssembly at once (143k functions), then the switch to arm64.
+
+### 2026-11-28: the whole game through the lifter
+`patchrun.py --all`: 137,254 of the dll's functions lift (96%), 126,924 of them can be patched
+over the originals (whole functions, long enough for the stub). streaming lift plus 55 C files
+compiled in parallel at low priority: 27 minutes, a 1.2 gb recompiled-code module. with all of
+them patched the game crashes at startup (a null read in one lifted function); bisecting.
+also from playing: the options menu now offers every display mode macos has up to the panel's
+native size, plus the fullscreen area's exact size below the notch (3600x2262 on a 14" macbook
+pro in "more space"), which renders with no scaling by the player. the bars above and below the
+picture on a 16:10 screen are the game's own 16:9 framing (`MaintainAspectRatio`).
