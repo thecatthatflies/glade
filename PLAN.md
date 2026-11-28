@@ -178,3 +178,21 @@ renderingLayerMask `0x91` (renderers mostly carry `0x1`/`0x5`); opening both fil
 result (black instead of white) but still shows no scene. Next: check whether the stock culling
 returns visible renderers at all (Moon's culling also keeps renderers in its own categories, and
 its FilterRenderersSettings adds bounds/Z filtering per slice that the stock player ignores).
+
+### 2026-11-28: the intro is stuck on audio, not graphics
+At the white frames the loaded scenes are `[Runtime]`, `atlasPrewarm`, `introLogos`,
+`wotwTitleScreen`, `prologueMaster` and `kuFlyAway`, and culling (normal flags, no occlusion)
+finds 0 static and 5 dynamic renderers: the game is still in its logo intro, with no 3D world in
+front of the camera, so empty slices are expected there. What keeps it from moving on is most
+likely audio: the AkSoundEngine stand-in returns NULL from `new_AkInitializationSettings`, Wwise
+never initializes, and the sound system throws every frame (`WwiseEventSystem.GetFreeSoundHandle`,
+`GameplaySoundManager.FixedUpdate`). The game also probes Steam (`SteamAPI_Init` fails) and the
+Xbox GDK (`IsGRDKCompatible` = 0).
+
+Plan for audio (roadmap 2): load the game's own `AkSoundEngine.dll` (Wwise 2019.1, x86-64) through
+the PE loader like `GameAssembly.dll`; its C# bindings (`CSharp_*`) are called from Windows code,
+so no thunks are needed. It imports 92 KERNEL32 functions, a few USER32/ole32 ones (device
+notifications, COM), SETUPAPI (device enumeration), and loads XAudio2 at runtime. Steps: make the
+loader multi-module (TLS slot per module, `gs:` patching, SEH `.pdata` lookup across modules,
+LoadLibrary of real plugin DLLs), let XAudio2 fail at first so Wwise runs silent, then emulate
+XAudio2 on CoreAudio for sound.
