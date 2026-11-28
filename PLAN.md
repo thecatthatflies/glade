@@ -408,3 +408,29 @@ the engine with a probe mod:
   its fullscreen flag but the window never moved, and it ignored the switch back. Needs a check
   with the game in front, by hand.
 - Exclusive fullscreen does not exist on macOS; Unity maps it to fullscreen window.
+
+### 2026-11-28: static recompilation, the plan (roadmap step 5)
+`tools/recomp/survey.py` on GameAssembly.dll: 13.6M instructions in 143,202 functions with
+unwind info plus 3,529 leaf functions; 190k indirect calls, 12k indirect jumps; 404 distinct
+mnemonics, but the 60 most widely used cover 93% of functions whole and the top 100 cover 98.5%.
+
+How it gets to a native arm64 game, each stage verified before the next:
+1. **Lifter, inside today's process.** x86-64 to C, a function at a time. The CPU state is a
+   per-thread struct; the C keeps registers in locals between calls so the compiler allocates
+   them. Memory stays where it is (the image at its preferred base, the real stack), and direct
+   calls push the return address so the stack looks the same as the original's (SEH unwinding,
+   stack arguments). Flags come from the instruction that set them when it is in the same block
+   (`cmp` + `jb` becomes `<`), materialised otherwise. Indirect calls and jumps go through a
+   lookup from address to lifted function. The lifted C is first compiled for x86-64 and patched
+   over the original functions in the running game, so every function is checked against the
+   real one: differential tests on random inputs, then the game itself.
+2. **All of GameAssembly.** Functions the lifter can't take (rare instructions) stay on the
+   original code at first; the goal is none. Exceptions: IL2CPP throws through `RaiseException`
+   and unwinds with `.pdata`; the lifted code gets resume points for catch blocks.
+3. **UnityPlayer.dylib.** Same lifter with a Mach-O front end and the SysV calling convention.
+   It has symbols, which gives exact function bounds and names.
+4. **arm64.** The lifted code, the bridge and the loader's shims build for arm64. Calls out to
+   macOS frameworks go through thunks generated from their signatures (Objective-C methods from
+   the runtime's type encodings); callbacks and Unity's own Objective-C classes get trampolines
+   back into lifted code. Rosetta is no longer involved.
+Everything is generated on the player's Mac from their own files at install time, into build/.
