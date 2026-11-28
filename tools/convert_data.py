@@ -9,6 +9,8 @@ Known differences (class: Windows -> Mac):
   PlayerSettings (129): Windows writes D3DHDRBitDepth (int32) after useHDRDisplay; Mac
                         doesn't have it -> remove those 4 bytes. (Mac's extra
                         mobileMTRenderingBaked bool fits in existing alignment padding.)
+  BuildSettings (141):  m_GraphicsAPIs lists D3D11 only -> Metal, or the Mac player uses its
+                        null graphics device.
   GraphicsSettings (30): Moon Studios' custom engine adds 4 PPtrs (Xbox One S/X, Series S/X
                         render pipelines) after m_CustomRenderPipeline -> remove 48 bytes.
   AvatarMask (319):     elements carry an extra m_PathHash and stripped paths -> drop the hash,
@@ -82,7 +84,23 @@ def fix_graphics_settings(b):
     return b[:p] + b[p + 48:]
 
 
-FIXERS = {129: fix_player_settings, 30: fix_graphics_settings, 74: animclip.convert, 319: avatarmask.convert}
+GFX_METAL = 16   # GfxDeviceRenderer
+
+
+def fix_build_settings(b):
+    # m_GraphicsAPIs (vector<GfxDeviceRenderer>) is BuildSettings' last field: the renderers the
+    # data was built for. Windows lists D3D11 (2) only, so the Mac player refuses Metal ("not
+    # built from editor") and falls back to the null device. The Metal programs are added to the
+    # shaders by tools/unityshader/addmetal_all.sh: list Metal alone.
+    for n in range(1, 8):
+        p = len(b) - 4 - 4 * n
+        if p >= 0 and struct.unpack_from("<i", b, p)[0] == n:
+            return b[:p] + struct.pack("<ii", 1, GFX_METAL)
+    raise ValueError("BuildSettings: m_GraphicsAPIs not found at the end of the object")
+
+
+FIXERS = {129: fix_player_settings, 30: fix_graphics_settings, 141: fix_build_settings,
+          74: animclip.convert, 319: avatarmask.convert}
 FIXERS.update(moonclasses.FIXERS)
 
 
