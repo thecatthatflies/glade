@@ -19,7 +19,7 @@ Microsoft. Ori and the Will of the Wisps is a trademark of its owners.
 
 **Status: not playable yet.** Headless (no window, no sound), the player loads the first scene
 and runs the game loop for minutes without crashing. Next: rendering on Metal, then audio,
-controllers and saves.
+controllers and saves. See [PLAN.md](PLAN.md).
 
 ## Play it on your Mac
 
@@ -100,8 +100,10 @@ share `build/WotW.app` (it holds converted game data and Unity's player).
   the player's serializer for Moon's generic types.
 - `tools/`: the data converter (`convert_data.py` and a fixer per changed class), the shader
   pipeline (`unityshader/`, `dxbc2metal/`), `make_app.sh`, and analysis helpers.
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the bring-up notes, what was found about the
-  game's build and Moon's engine, the debugging switches and the roadmap.
+- [PLAN.md](PLAN.md): build facts, probe results, the roadmap (toward a static arm64
+  recompilation and a DMG installer) and a dated progress log.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the long-form bring-up notes, what was found about
+  the game's build and Moon's engine, and the debugging switches.
 
 The analysis tools (`tools/fieldorder.py`, `tools/windis.py`, `loader/wisps-loader`) look for
 copies of the game's `GameAssembly.dll` and `UnityPlayer.dll` in `game-files/`, which git

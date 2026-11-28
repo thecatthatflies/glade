@@ -1,7 +1,8 @@
 # Architecture and reverse-engineering notes
 
 How the port works, what was found about the game's build and Moon Studios' modified engine,
-and where it stands. Working notes, kept in the order the work happened.
+and where it stands. Working notes, kept in the order the work happened. The current roadmap
+and progress log are in [PLAN.md](../PLAN.md).
 
 Goal: run your own PC copy of the game on a Mac without Wine, as a normal Mac app.
 Game files are copyrighted: never commit them or share them. Keep your install outside the
