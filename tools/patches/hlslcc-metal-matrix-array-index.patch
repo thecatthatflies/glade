@@ -1,0 +1,11 @@
+Fix invalid Metal for indexed matrix arrays (e.g. unity_WorldToShadow[i]).
+
+toMetalOperand.cpp builds the index with a C++ ostream, but the string used printf-style
+escaping ("%%"), so the generated Metal contained "[i %% 4]", which doesn't compile.
+Apply in tools/HLSLcc (Unity-Technologies/HLSLcc @ 3ea1fcd) with: patch -p1 < this-file
+
+--- a/src/toMetalOperand.cpp
++++ b/src/toMetalOperand.cpp
+@@ -837 +837 @@
+-                            oss << "[" << fullIndexOss.str() << " %% 4]";
++                            oss << "[" << fullIndexOss.str() << " % 4]";

@@ -1,0 +1,14 @@
+game-files/
+tools/dl/
+tools/unity/
+tools/il2cppdumper/
+tools/HLSLcc/
+analysis/
+*.dll
+*.dat
+*.dxbc
+loader/wisps-loader
+loader/test_teb
+*.dSYM/
+tools/dxbc2metal/dxbc2metal
+__pycache__/
