@@ -86,8 +86,9 @@ void rt_call(cpu_t *c, uint64_t target) {
     if (trace < 0) trace = getenv("GLADE_RT_TRACE") ? atoi(getenv("GLADE_RT_TRACE")) : 0;
     if (trace > 0) {                         // debugging: the first GLADE_RT_TRACE calls out of lifted code
         trace--;
-        fprintf(stderr, "[rt] call %#llx (%s), return address %#llx, rsp %#llx\n", (unsigned long long)target,
-                f ? "lifted" : "original", (unsigned long long)LD64(c->gpr[RSP]), (unsigned long long)c->gpr[RSP]);
+        fprintf(stderr, "[rt] call %#llx (%s), return address %#llx, rsp %#llx, rcx %#llx, r11 %#llx\n", (unsigned long long)target,
+                f ? "lifted" : "original", (unsigned long long)LD64(c->gpr[RSP]), (unsigned long long)c->gpr[RSP],
+                (unsigned long long)c->gpr[RCX], (unsigned long long)c->gpr[R11]);
     }
     if (f) { f(c); return; }
     // Original code: drop the return address the lifted caller pushed; the real `call` in
@@ -115,18 +116,32 @@ void rt_call(cpu_t *c, uint64_t target) {
     t->native_slot = outer;
 }
 
-// Sends calls to the original function at va to the lifted one: `mov r10, f; mov r11, rt_entry;
-// jmp r11` over its first 23 bytes. The lifter only offers functions where that is safe (long
-// enough, nothing jumps into those bytes).
+// Sends calls to the original function at va to the lifted one: `jmp [rip]` + the address of a
+// trampoline over its first 14 bytes; the trampoline (28 bytes, in memory of our own) pushes the
+// lifted function and jumps to rt_entry. No register is touched on the way. The lifter only
+// offers functions where that is safe (long enough, nothing jumps into those bytes).
 extern void rt_entry(void);
 int rt_patch(uint64_t va, lifted_fn f) {
-    uint8_t stub[RT_PATCH_SIZE] = {0x49, 0xba, 0, 0, 0, 0, 0, 0, 0, 0, 0x49, 0xbb, 0, 0, 0, 0, 0, 0, 0, 0, 0x41, 0xff, 0xe3};
-    uint64_t fn = (uint64_t)(uintptr_t)f, entry = (uint64_t)(uintptr_t)rt_entry;
-    memcpy(stub + 2, &fn, 8);
-    memcpy(stub + 12, &entry, 8);
-    uintptr_t page = va & ~0xfffull, end = (va + RT_PATCH_SIZE + 0xfff) & ~0xfffull;
-    if (mprotect((void *)page, end - page, PROT_READ | PROT_WRITE | PROT_EXEC)) return -1;
+    static uint8_t *tramps, *next, *end;
+    if (next == end) {
+        size_t size = 1u << 22;
+        tramps = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (tramps == MAP_FAILED) return -1;
+        next = tramps;
+        end = tramps + size / 28 * 28;
+    }
+    uint8_t *t = next;
+    next += 28;
+    static const uint8_t code[12] = {0xff, 0x35, 6, 0, 0, 0, 0xff, 0x25, 8, 0, 0, 0};   // push [fn]; jmp [rt_entry]
+    uint64_t fn = (uint64_t)(uintptr_t)f, entry = (uint64_t)(uintptr_t)rt_entry, tramp = (uint64_t)(uintptr_t)t;
+    memcpy(t, code, 12);
+    memcpy(t + 12, &fn, 8);
+    memcpy(t + 20, &entry, 8);
+    uint8_t stub[RT_PATCH_SIZE] = {0xff, 0x25, 0, 0, 0, 0};                              // jmp [rip + 0]
+    memcpy(stub + 6, &tramp, 8);
+    uintptr_t page = va & ~0xfffull, pend = (va + RT_PATCH_SIZE + 0xfff) & ~0xfffull;
+    if (mprotect((void *)page, pend - page, PROT_READ | PROT_WRITE | PROT_EXEC)) return -1;
     memcpy((void *)(uintptr_t)va, stub, sizeof stub);
-    mprotect((void *)page, end - page, PROT_READ | PROT_EXEC);
+    mprotect((void *)page, pend - page, PROT_READ | PROT_EXEC);
     return 0;
 }

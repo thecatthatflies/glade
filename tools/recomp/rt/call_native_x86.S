@@ -55,14 +55,20 @@ _call_native:
     mov rsi, [rdi + 48]
     mov r8, [rdi + 64]
     mov r9, [rdi + 72]
-    mov r10, [rdi + 80]
     mov r12, [rdi + 96]
     mov r13, [rdi + 104]
     mov r14, [rdi + 112]
     mov r15, [rdi + 120]
     mov rsp, [rdi + 32]
+    // The callee gets every register as the lifted code had it, r10 and r11 included (MSVC
+    // relies on some of its functions leaving them alone), so the target can't sit in one:
+    // park it just below the stack, where the call reads it before pushing its return address.
+    mov r10, [r11 + ST_FN]
+    mov [rsp - 16], r10
+    mov r10, [rdi + 80]
+    mov r11, [rdi + 88]
     mov rdi, [rdi + 56]
-    call [r11 + ST_FN]
+    call [rsp - 16]
     .globl _call_native_ret
 _call_native_ret:                       // the unwinder maps this back (rt_return_fixup)
     // Find our frame through our record, by the return address slot (rsp - 8 now), not through
@@ -70,6 +76,12 @@ _call_native_ret:                       // the unwinder maps this back (rt_retur
     // called from inside this call, and original code caught it, that pointer still describes
     // the dead inner frames. Records above ours are dead too. Only r10, r11 (volatile) and,
     // saved for the moment, rax are used.
+    // r10 and r11 are scratch in the Windows convention, but MSVC's whole-program optimisation
+    // knows which of its own functions leave them alone and relies on it, so they come back as
+    // the callee left them. They are about to be used here: park them first in the two dead
+    // slots just below rsp (the return address the callee popped, and the one under it).
+    mov [rsp - 8], r11
+    mov [rsp - 16], r10
     THREAD_STATE r11
     mov [r11 + ST_SCRATCH], rax
     mov rax, [r11 + ST_NSHADOW]
@@ -100,8 +112,10 @@ _call_native_ret:                       // the unwinder maps this back (rt_retur
     mov [r11 + 56], rdi
     mov [r11 + 64], r8
     mov [r11 + 72], r9
-    mov qword ptr [r11 + 80], 0         // r10 and r11: volatile, used above
-    mov qword ptr [r11 + 88], 0
+    mov r10, [rsp - 16]                 // the callee's r10 and r11, parked above
+    mov [r11 + 80], r10
+    mov r10, [rsp - 8]
+    mov [r11 + 88], r10
     mov [r11 + 96], r12
     mov [r11 + 104], r13
     mov [r11 + 112], r14
@@ -122,10 +136,17 @@ _call_native_ret:                       // the unwinder maps this back (rt_retur
     pop rbp
     ret
 
-// rt_entry: where a patched original function lands (rt_patch writes `mov r10, <lifted>;
-// mov r11, rt_entry; jmp r11` over its first bytes). [rsp] is the caller's return address.
+// rt_entry: where a patched original function lands. rt_patch writes `jmp [rip]` to a small
+// trampoline over its first 14 bytes, and the trampoline pushes the lifted function and jumps
+// here: [rsp] is the lifted function, [rsp + 8] the caller's return address. No register is
+// changed on the way in (r10 and r11 carry values between MSVC's own functions too).
     .globl _rt_entry
 _rt_entry:
+    mov [rsp - 8], r11                  // park the caller's r11 and r10 below the stack
+    mov [rsp - 16], r10
+    mov r10, [rsp]                      // the lifted function
+    lea rsp, [rsp + 8]                  // the stack as the caller left it; parked: r11 at
+                                        // [rsp - 16], r10 at [rsp - 24]
     THREAD_STATE r11
     test r11, r11
     jz 2f
@@ -147,8 +168,10 @@ _rt_entry:
     mov [r10 + 56], rdi
     mov [r10 + 64], r8
     mov [r10 + 72], r9
-    mov qword ptr [r10 + 80], 0         // r10 and r11 carry the entry itself
-    mov qword ptr [r10 + 88], 0
+    mov rax, [rsp - 24]                 // rax is saved already: fetch the parked r10, r11
+    mov [r10 + 80], rax
+    mov rax, [rsp - 16]
+    mov [r10 + 88], rax
     mov [r10 + 96], r12
     mov [r10 + 104], r13
     mov [r10 + 112], r14
@@ -180,12 +203,14 @@ _rt_entry:
     mov r14, [r11 + 112]
     mov r15, [r11 + 120]
     mov rsp, [r11 + 32]                 // the lifted ret popped the return address;
-    sub rsp, 8                          // it is still in its slot
+    lea rsp, [rsp - 8]                  // it is still in its slot
+    mov r11, [r11 + 88]                 // last: r11 as the lifted code left it
     ret
 
 2:  // First lifted call on this thread, or cleanup after an exception (rt_thread_enter). Windows
-    // code has no red zone, so the stack below rsp is ours; 8 pushes + 104 keep the SysV call
-    // 16-byte aligned.
+    // code has no red zone, so the stack below rsp is ours; step over the parked r10/r11, then
+    // 32 + 8 pushes + 104 keep the SysV call 16-byte aligned.
+    sub rsp, 32
     push rax
     push rcx
     push rdx
@@ -198,7 +223,7 @@ _rt_entry:
     .irp i, 0,1,2,3,4,5
     movdqu [rsp + 16 * \i], xmm\i
     .endr
-    lea rdi, [rsp + 168]                // rsp at entry
+    lea rdi, [rsp + 200]                // rsp at entry
     call _rt_thread_enter
     .irp i, 0,1,2,3,4,5
     movdqu xmm\i, [rsp + 16 * \i]
@@ -212,6 +237,7 @@ _rt_entry:
     pop rdx
     pop rcx
     pop rax
+    add rsp, 32
     THREAD_STATE r11
     jmp 1b
 

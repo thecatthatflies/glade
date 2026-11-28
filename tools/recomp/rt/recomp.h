@@ -132,7 +132,7 @@ rt_thread *rt_thread_init(void);
 // The unwinder's view of a frame that returns into call_native: the original return address.
 uint64_t rt_return_fixup(uint64_t rip, uint64_t rsp);
 // Patching original functions to run their lifted versions.
-#define RT_PATCH_SIZE 23
+#define RT_PATCH_SIZE 14
 int rt_patch(uint64_t va, lifted_fn f);
 extern uint64_t rt_entries;                  // entries into lifted code from original code
 // The lifted functions: generated, sorted by address.
