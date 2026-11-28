@@ -814,6 +814,22 @@ static void glade_patch_aspect_floor(void) {
     fprintf(stderr, "[moon] aspect floor removed: the picture fills screens narrower than 16:9\n");
 }
 
+// With the floor gone the game keeps each camera's vertical field of view, so on a screen narrower
+// than 16:9 the sides of the view are cut, and with them the menus and HUD, which are part of the
+// scene. Keep a 16:9 screen's horizontal view instead ("vert+"): widen the vertical field of
+// view by the ratio of the aspects, so the screen shows a little more above and below.
+static void (*real_set_fov)(void *, float);
+static WINAPI void ov_set_fov(void *cam, float fov) {
+    MAC(cam_aspect, float (*)(void *), "Camera::get_aspect");
+    const float standard = 16.0f / 9.0f;
+    float a = cam_aspect ? cam_aspect(cam) : standard;
+    if (!getenv("GLADE_LETTERBOX") && a > 0.5f && a < standard - 0.001f && fov > 0 && fov < 179) {
+        float half = fov * 0.5f * (float)M_PI / 180.0f;
+        fov = 2.0f * atanf(tanf(half) * standard / a) * 180.0f / (float)M_PI;
+    }
+    real_set_fov(cam, fov);
+}
+
 static int g_frame;                        // frames seen by frame_timings_capture
 static WINAPI void frame_timings_capture(void) {
     static int parsed, frames[64], nframes;
@@ -1763,6 +1779,7 @@ static WINAPI void *ov_get_resolutions(void) {
 }
 
 void *moon_wrap_icall(const char *name, void *mac_fn) {
+    if (!strcmp(name, "UnityEngine.Camera::set_fieldOfView")) { real_set_fov = mac_fn; return (void *)ov_set_fov; }
     if (!strcmp(name, "UnityEngine.Screen::get_resolutions")) { real_get_resolutions = mac_fn; return (void *)ov_get_resolutions; }
     if (getenv("GLADE_TRACE_PASSNAMES") && !strcmp(name, "UnityEngine.Experimental.Rendering.ShaderPassName::Init")) {
         real_pass_name_init = mac_fn; return (void *)tr_pass_name_init;
