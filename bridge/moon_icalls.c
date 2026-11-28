@@ -1141,7 +1141,18 @@ static WINAPI void tr_mf_set_mesh2(void *mf, void *mesh) {
             obj_name(mesh, a2, sizeof a2), (unsigned long)((uint8_t *)__builtin_return_address(0) - pe_image_base_for_diag));
     real_mf_set_mesh2(mf, mesh);
 }
+static int (*real_pass_name_init)(void *);
+static WINAPI int tr_pass_name_init(void *name) {   // WISPS_TRACE_PASSNAMES: shader pass tag names and their ids
+    char a[128];
+    int id = real_pass_name_init(name);
+    utf16_to(name, a, sizeof a);
+    fprintf(stderr, "[moon] ShaderPassName '%s' = %d\n", a, id);
+    return id;
+}
 void *moon_wrap_icall(const char *name, void *mac_fn) {
+    if (getenv("WISPS_TRACE_PASSNAMES") && !strcmp(name, "UnityEngine.Experimental.Rendering.ShaderPassName::Init")) {
+        real_pass_name_init = mac_fn; return (void *)tr_pass_name_init;
+    }
     if (getenv("WISPS_TRACE_SETMESH") && !strcmp(name, "UnityEngine.MeshFilter::set_sharedMesh")) { real_mf_set_mesh = mac_fn; return (void *)tr_mf_set_mesh; }
     if (getenv("WISPS_TRACE_SETMESH") && !strcmp(name, "UnityEngine.MeshFilter::set_mesh")) { real_mf_set_mesh2 = mac_fn; return (void *)tr_mf_set_mesh2; }
     if (getenv("WISPS_TRACE_DT") && !strcmp(name, "UnityEngine.Time::get_deltaTime")) { real_get_dt = mac_fn; return (void *)tr_get_dt; }
