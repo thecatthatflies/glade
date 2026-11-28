@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 FLAVOR="${1:-development}"
 V="tools/unity/mac-il2cpp/TargetSupport.pkg.tmp/Payload/Variations/macosx64_${FLAVOR}_il2cpp"
 GAME="${WISPS_GAME_DIR:-$HOME/Games/Ori-WotW-PC}"
+python3 tools/check_game.py "$GAME"       # supported, readable copy of the game, or stop
 APP=build/WotW.app
 rm -rf "$APP"; mkdir -p build
 ditto "$V/UnityPlayer.app" "$APP"

@@ -4,7 +4,8 @@
 # usage: tools/unityshader/addmetal_all.sh [game _Data dir] [workers]
 set -u
 cd "$(dirname "$0")/../.."
-DATA="${1:-$HOME/Games/Ori-WotW-PC/oriandthewillofthewisps-pc_Data}"; W="${2:-2}"
+DATA="${1:-${WISPS_GAME_DIR:-$HOME/Games/Ori-WotW-PC}/oriandthewillofthewisps-pc_Data}"; W="${2:-2}"
+python3 tools/check_game.py "$(dirname "$DATA")" || exit 1
 OUT=build/metal-data; mkdir -p "$OUT"
 for f in "$DATA"/*; do
   [ -f "$f" ] || continue
