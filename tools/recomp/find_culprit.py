@@ -15,14 +15,19 @@ OUT = os.path.join(ROOT, "build/recomp/patchrun")
 KEYS = "9000:36,9700:36,10400:36,11100:36,11800:36,16000:123:900"
 
 
+HEADLESS = False
+
+
 def crashes(lo, hi, skip, seconds):
     env = dict(os.environ, GLADE_MODS_DIR=os.path.join(OUT, "mods"), PATCH_RANGE=f"{lo}:{hi}", PATCH_SKIP=skip,
                GLADE_PRESS_KEY=KEYS)
     log = os.path.join(OUT, f"bisect_{lo}_{hi}.log")
     with open(log, "w") as f:
         try:
-            p = subprocess.run([os.path.join(ROOT, "build/WotW.app/Contents/MacOS/UnityPlayer"), "-screen-fullscreen", "0",
-                                "-screen-width", "640", "-screen-height", "360", "-logFile", "-"],
+            args = (["-batchmode", "-nographics"] if HEADLESS else
+                    ["-screen-fullscreen", "0", "-screen-width", "640", "-screen-height", "360"])
+            p = subprocess.run(["nice", "-n", "15", os.path.join(ROOT, "build/WotW.app/Contents/MacOS/UnityPlayer"), *args,
+                                "-logFile", "-"],
                                env=env, stdout=f, stderr=subprocess.STDOUT, timeout=seconds)
             bad = True                       # it should still be running
         except subprocess.TimeoutExpired:
@@ -39,7 +44,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=int, default=60)
     ap.add_argument("--skip", default="")
+    ap.add_argument("--headless", action="store_true", help="no window (for crashes that happen without graphics)")
     a = ap.parse_args()
+    global HEADLESS
+    HEADLESS = a.headless
     src = open(os.path.join(OUT, "lifted_table.c")).read()
     patch = [int(x, 16) for x in re.findall(r"^  0x([0-9a-f]+)ull,$", src.split("patch_list[] = {")[1].split("};")[0], re.M)]
     if not crashes(0, len(patch), a.skip, a.seconds):
