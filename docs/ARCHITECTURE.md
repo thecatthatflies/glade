@@ -143,7 +143,10 @@ Texture formats (BC1-BC7) are supported by Metal on Apple Silicon, so textures s
      headroom instead of the SDR curve (use the game's own HDR path if its shaders have one);
      (3) make the game's HDR toggle visible (it may key off Windows/Xbox HDR detection).
 6. **Audio**: Wwise.
-7. **Packaging**: proper `.app`, icon, controller mapping, saves folder.
+7. **Packaging**: proper `.app`, icon, controller mapping, saves folder, and a release DMG with
+   an installer app: the player points it at their own copy of the game, it checks the version
+   (package 1.0.8978.0), unpacks Unity's 2018.4.24f1 Mac player, converts the data and shaders
+   and builds the app on their Mac. The DMG itself holds no game files and no Unity binaries.
 8. **Static recomp to native ARM64**: recompile both `GameAssembly.dll` (x86-64, Windows ABI)
    and the Mac `UnityPlayer.dylib` (x86-64 only for 2018.4) into one arm64 app, so it runs
    without Rosetta. Starts only after milestones 2-7 give a working Rosetta build to diff against.
