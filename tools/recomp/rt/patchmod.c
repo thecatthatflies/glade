@@ -7,17 +7,17 @@
 #include <string.h>
 
 #include "recomp.h"
-#include "wisps_mod.h"
+#include "glade_mod.h"
 
 extern const uint64_t patch_list[];
 extern const unsigned patch_count;
 lifted_fn rt_lookup(uint64_t va);
 static void (*say)(const char *, ...);
 
-int wisps_mod_init(const wisps_mod_api *api) {
+int glade_mod_init(const glade_mod_api *api) {
     say = api->log;
     // Let the loader's exception unwinder see through calls from lifted into original code.
-    uint64_t (**fixup)(uint64_t, uint64_t) = dlsym(RTLD_DEFAULT, "wisps_seh_return_fixup");
+    uint64_t (**fixup)(uint64_t, uint64_t) = dlsym(RTLD_DEFAULT, "glade_seh_return_fixup");
     if (!fixup) { say("the bridge has no exception unwinder hook; not patching"); return 1; }
     *fixup = rt_return_fixup;
     // PATCH_RANGE="lo:hi" patches only patch_list[lo..hi), PATCH_SKIP="i,j,..." leaves those out:
@@ -36,7 +36,7 @@ int wisps_mod_init(const wisps_mod_api *api) {
     return 0;
 }
 
-void wisps_mod_frame(int frame) {
+void glade_mod_frame(int frame) {
     if (frame % 600 == 0) {
         rt_thread *t = rt_thread_init();
         say("frame %d: %llu entries into lifted code; main thread: %llu open calls out, %llu KB of side stack in use",

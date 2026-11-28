@@ -269,7 +269,7 @@ static WINAPI void *s_LoadLibraryExW(const WCHAR *name, void *file, DWORD flags)
     const char *base = strrchr(n, '\\'); base = base ? base + 1 : n;
     const char *slash = strrchr(base, '/'); base = slash ? slash + 1 : base;
     void *real = plugins_load(base);
-    if (getenv("WISPS_TRACE_PLUGINS")) fprintf(stderr, "[plugins] LoadLibrary(%s) -> %s\n", base, real == (void *)-1 ? "not installed" : real ? "loaded" : "stand-in");
+    if (getenv("GLADE_TRACE_PLUGINS")) fprintf(stderr, "[plugins] LoadLibrary(%s) -> %s\n", base, real == (void *)-1 ? "not installed" : real ? "loaded" : "stand-in");
     if (real == (void *)-1) { set_last_error(126); return NULL; }   // "not installed"
     if (real) return real;
     void *h = plugin_handle(base);
@@ -296,11 +296,11 @@ static WINAPI BOOL s_FreeLibrary(void *m) { (void)m; return TRUE; }
 static WCHAR cmdline_w[2048];
 static char cmdline_a[2048];
 static WINAPI WCHAR *s_GetCommandLineW(void) {
-    if (!cmdline_w[0]) utf8_to_utf16("\"wisps.exe\"", cmdline_w, 2048);
+    if (!cmdline_w[0]) utf8_to_utf16("\"glade.exe\"", cmdline_w, 2048);
     return cmdline_w;
 }
 static WINAPI char *s_GetCommandLineA(void) {
-    if (!cmdline_a[0]) strcpy(cmdline_a, "\"wisps.exe\"");
+    if (!cmdline_a[0]) strcpy(cmdline_a, "\"glade.exe\"");
     return cmdline_a;
 }
 static WINAPI WCHAR *s_GetEnvironmentStringsW(void) {

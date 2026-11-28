@@ -16,7 +16,7 @@ WINAPI int s_WSAStartup(uint16_t ver, uint8_t *data) {
     // WSADATA (x64): wVersion, wHighVersion, iMaxSockets, iMaxUdpDg, lpVendorInfo, szDescription[257], szSystemStatus[129]
     memset(data, 0, 408);
     *(uint16_t *)data = ver; *(uint16_t *)(data + 2) = 0x0202;
-    strcpy((char *)data + 16, "WinSock 2.0 (wisps-port)");
+    strcpy((char *)data + 16, "WinSock 2.0 (glade)");
     strcpy((char *)data + 16 + 257, "Running");
     return 0;
 }

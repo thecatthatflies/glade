@@ -23,18 +23,18 @@ static pe_image img;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 
 // ---- diagnostics: hook a function inside UnityPlayer.dylib -----------------------------
-// WISPS_HOOK=<hex offset into UnityPlayer.dylib> (from the dSYM, e.g. CachedReader::OutOfBoundsError)
+// GLADE_HOOK=<hex offset into UnityPlayer.dylib> (from the dSYM, e.g. CachedReader::OutOfBoundsError)
 // replaces that function with one that prints the call stack as UnityPlayer.dylib offsets and
 // aborts. Symbolize offline: atos -o <dSYM>/Contents/Resources/DWARF/UnityPlayer.dylib -l 0 <offsets>
 static uintptr_t unity_base;
 // Callee-saved registers of the hooked code, captured by hook_entry before any C runs.
-uintptr_t wisps_hook_regs[5];
-void wisps_hook_entry(void);
-__asm__(".globl _wisps_hook_entry\n_wisps_hook_entry:\n"
-        "  movq %rbx, _wisps_hook_regs(%rip)\n  movq %r12, _wisps_hook_regs+8(%rip)\n"
-        "  movq %r13, _wisps_hook_regs+16(%rip)\n  movq %r14, _wisps_hook_regs+24(%rip)\n"
-        "  movq %r15, _wisps_hook_regs+32(%rip)\n  jmp _wisps_hook_hit\n");
-// WISPS_HOOK_QUEUE=1 (nondevelopment player only): print the serialization command queue of the
+uintptr_t glade_hook_regs[5];
+void glade_hook_entry(void);
+__asm__(".globl _glade_hook_entry\n_glade_hook_entry:\n"
+        "  movq %rbx, _glade_hook_regs(%rip)\n  movq %r12, _glade_hook_regs+8(%rip)\n"
+        "  movq %r13, _glade_hook_regs+16(%rip)\n  movq %r14, _glade_hook_regs+24(%rip)\n"
+        "  movq %r15, _glade_hook_regs+32(%rip)\n  jmp _glade_hook_hit\n");
+// GLADE_HOOK_QUEUE=1 (nondevelopment player only): print the serialization command queue of the
 // script object being read when the hook hits. Each command is 0x70 bytes: transfer function
 // pointer, then SerializationCommandArguments (fieldName +0x08, fieldTypeName +0x10,
 // metaFlags +0x28, nested command count +0x50). Nested objects' commands follow inline.
@@ -68,14 +68,14 @@ static void dump_serialization_queue(void) {
                 *(int32_t *)(a + 0x50), name ? name : "?", type ? type : "?");
     }
 }
-void wisps_hook_hit(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3);
-void wisps_hook_hit(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
-    uintptr_t rbx_ = wisps_hook_regs[0], r12_ = wisps_hook_regs[1], r13_ = wisps_hook_regs[2],
-              r14_ = wisps_hook_regs[3], r15_ = wisps_hook_regs[4];
+void glade_hook_hit(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3);
+void glade_hook_hit(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+    uintptr_t rbx_ = glade_hook_regs[0], r12_ = glade_hook_regs[1], r13_ = glade_hook_regs[2],
+              r14_ = glade_hook_regs[3], r15_ = glade_hook_regs[4];
     void *frames[48]; int n = backtrace(frames, 48);
     fprintf(stderr, "\n[hook] hit with args %#lx %#lx %#lx %#lx; UnityPlayer.dylib offsets (newest first):\n",
             (unsigned long)a0, (unsigned long)a1, (unsigned long)a2, (unsigned long)a3);
-    if (getenv("WISPS_HOOK_DUMP")) {                       // callee-saved regs, and 12 qwords at each
+    if (getenv("GLADE_HOOK_DUMP")) {                       // callee-saved regs, and 12 qwords at each
         uintptr_t r[5] = {rbx_, r12_, r13_, r14_, r15_};
         static const char *nm[5] = {"rbx", "r12", "r13", "r14", "r15"};
         for (int k = 0; k < 5; k++) {
@@ -85,7 +85,7 @@ void wisps_hook_hit(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
             fprintf(stderr, "\n");
         }
     }
-    if (getenv("WISPS_HOOK_QUEUE")) dump_serialization_queue();
+    if (getenv("GLADE_HOOK_QUEUE")) dump_serialization_queue();
     for (int i = 0; i < n; i++) {
         Dl_info di; uintptr_t a = (uintptr_t)frames[i];
         if (dladdr(frames[i], &di) && di.dli_fname && strstr(di.dli_fname, "UnityPlayer.dylib"))
@@ -105,7 +105,7 @@ void wisps_hook_hit(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
     quiet_exit();
 }
 static void install_hook(void) {
-    const char *off = getenv("WISPS_HOOK");
+    const char *off = getenv("GLADE_HOOK");
     if (!off) return;
     for (uint32_t i = 0; i < _dyld_image_count(); i++)
         if (strstr(_dyld_get_image_name(i), "UnityPlayer.dylib")) unity_base = (uintptr_t)_dyld_get_image_header(i);
@@ -114,7 +114,7 @@ static void install_hook(void) {
     uintptr_t pg = (uintptr_t)target & ~(uintptr_t)(getpagesize() - 1);
     if (mprotect((void *)pg, getpagesize() * 2, PROT_READ | PROT_WRITE | PROT_EXEC)) { perror("[hook] mprotect"); return; }
     target[0] = 0x48; target[1] = 0xB8;                       // movabs rax, hook_hit
-    uint64_t h = (uint64_t)(uintptr_t)wisps_hook_entry; memcpy(target + 2, &h, 8);
+    uint64_t h = (uint64_t)(uintptr_t)glade_hook_entry; memcpy(target + 2, &h, 8);
     target[10] = 0xFF; target[11] = 0xE0;                     // jmp rax
     mprotect((void *)pg, getpagesize() * 2, PROT_READ | PROT_EXEC);
     fprintf(stderr, "[hook] installed at UnityPlayer.dylib+%s\n", off);
@@ -131,7 +131,7 @@ static void install_hook(void) {
 //   range:   addl $-0x11,%eax ; cmpl $1,%eax ; ja   -> cmpl $4, so GENERICINST (0x15) gets through
 //   generic: stock lets a GENERICINST through only if its class name matches one specific generic
 //            (ExposedReference<T>). Replace that name check with a call to
-//            wisps_moon_generic_ok(klass): CanTransferTypeAsNestedObject && [SerializableGeneric].
+//            glade_moon_generic_ok(klass): CanTransferTypeAsNestedObject && [SerializableGeneric].
 #include <mach-o/getsect.h>
 static void patch_one(uint8_t *text, size_t size, const uint8_t *pat, size_t n, size_t at, uint8_t val, const char *what) {
     uint8_t *hit = NULL; int count = 0;
@@ -167,7 +167,7 @@ static bool moon_generic_ok(Il2CppClass *klass) {
         }
     }
     bool ok = il2cpp_class_has_attribute(klass, serializable_generic_attr);
-    if (getenv("WISPS_TRACE_GENERICS")) fprintf(stderr, "[generic] %s -> %s\n", il2cpp_class_get_name(klass), ok ? "serialized" : "skipped");
+    if (getenv("GLADE_TRACE_GENERICS")) fprintf(stderr, "[generic] %s -> %s\n", il2cpp_class_get_name(klass), ok ? "serialized" : "skipped");
     return ok;
 }
 static void patch_generic_check(uint8_t *text, size_t size) {
@@ -201,8 +201,8 @@ static void patch_generic_serialization(void) {
         uint8_t *text = getsectiondata((const struct mach_header_64 *)_dyld_get_image_header(i), "__TEXT", "__text", &size);
         if (!text) return;
         static const uint8_t field[] = {0x83, 0xc0, 0xef, 0x83, 0xf8, 0x01};
-        if (!getenv("WISPS_NO_GENERIC_FIELDS")) patch_one(text, size, field, sizeof field, 5, 0x04, "generic fields");
-        if (!getenv("WISPS_NO_GENERIC_ELEMS")) patch_generic_check(text, size);
+        if (!getenv("GLADE_NO_GENERIC_FIELDS")) patch_one(text, size, field, sizeof field, 5, 0x04, "generic fields");
+        if (!getenv("GLADE_NO_GENERIC_ELEMS")) patch_generic_check(text, size);
         return;
     }
 }
@@ -239,14 +239,14 @@ static uintptr_t player_offset(size_t field) {
 // light culling writes its light indices to an R32_UInt render texture from a compute shader.
 // GraphicsCaps keeps a usage bitmask per GraphicsFormat at +0x11c; bit = 1 << FormatUsage.
 enum { kFormatR32_UInt = 37, kFormatR32_SInt = 41, kUsageRender = 3, kUsageLoadStore = 8 };
-void wisps_fix_metal_format_caps(void) {
+void glade_fix_metal_format_caps(void) {
     static int done;
     if (done++) return;
     uintptr_t at = player_offset(offsetof(__typeof__(known_players[0]), graphics_caps_ptr));
     uint8_t *caps = at ? *(uint8_t **)at : NULL;
     if (!caps) return;
     uint32_t *usage = (uint32_t *)(caps + 0x11c);
-    if (getenv("WISPS_TRACE_CAPS")) fprintf(stderr, "[bridge] caps %p R32_UInt usage before %#x\n", (void *)caps, usage[kFormatR32_UInt]);
+    if (getenv("GLADE_TRACE_CAPS")) fprintf(stderr, "[bridge] caps %p R32_UInt usage before %#x\n", (void *)caps, usage[kFormatR32_UInt]);
     usage[kFormatR32_UInt] |= 1u << kUsageRender | 1u << kUsageLoadStore;
     // Render usage also needs a legacy RenderTextureFormat for the GraphicsFormat (GetDesc(f)+0x20),
     // and stock 2018.4 has none for R32_UInt. Moon's engine accepts it; use R32_SInt's (RInt).
@@ -254,7 +254,7 @@ void wisps_fix_metal_format_caps(void) {
     if (descs) {
         int32_t *rt_u = (int32_t *)(descs + 0x38 * kFormatR32_UInt + 0x20);
         int32_t *rt_s = (int32_t *)(descs + 0x38 * kFormatR32_SInt + 0x20);
-        if (getenv("WISPS_TRACE_CAPS")) fprintf(stderr, "[bridge] RT format of R32_UInt %d, R32_SInt %d\n", *rt_u, *rt_s);
+        if (getenv("GLADE_TRACE_CAPS")) fprintf(stderr, "[bridge] RT format of R32_UInt %d, R32_SInt %d\n", *rt_u, *rt_s);
         *rt_u = *rt_s;
     }
     fprintf(stderr, "[bridge] Metal caps: R32_UInt usable as a render and random-write target\n");
@@ -315,7 +315,7 @@ static void start_dll(void) {
     install_hook();
     patch_generic_serialization();
     char path[PATH_MAX];
-    const char *env = getenv("WISPS_GAMEASSEMBLY_DLL");
+    const char *env = getenv("GLADE_GAMEASSEMBLY_DLL");
     if (env) snprintf(path, sizeof path, "%s", env);
     else {
         // Default: GameAssembly.dll next to this dylib.
@@ -327,7 +327,7 @@ static void start_dll(void) {
     if (pe_load(path, win32_shims, &img)) { fprintf(stderr, "[bridge] failed to load the DLL\n"); quiet_exit(); }
     shims_set_module(&img, path);
     ga_base = (uintptr_t)img.base; ga_size = img.size;
-    if (!getenv("WISPS_NO_CRASH_CATCHER")) install_crash_catcher();
+    if (!getenv("GLADE_NO_CRASH_CATCHER")) install_crash_catcher();
     teb_init_process(&img);
     teb_run_tls_callbacks(1);
     typedef int (WINAPI *dllmain_fn)(void *, uint32_t, void *);

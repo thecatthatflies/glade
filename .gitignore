@@ -43,7 +43,7 @@ tools/HLSLcc/
 build/
 *.dSYM/
 __pycache__/
-loader/wisps-loader
+loader/glade-loader
 loader/test_teb
 tools/dxbc2metal/dxbc2metal
 bridge/GameAssembly.dylib

@@ -1,7 +1,7 @@
 // XInput (the game reads controllers through it) backed by macOS's GameController framework:
 // Xbox, PlayStation, Switch Pro and Joy-Con pairs, anything with an extended gamepad profile.
 // Controllers are XInput slots 0-3 in the order macOS lists them. Rumble is accepted and dropped.
-// WISPS_FAKE_PAD="<buttons hex>[,<lx>,<ly>]": debugging, a connected pad in slot 0 that holds
+// GLADE_FAKE_PAD="<buttons hex>[,<lx>,<ly>]": debugging, a connected pad in slot 0 that holds
 // those buttons / stick values, for automated runs without hardware.
 #import <Foundation/Foundation.h>
 #import <GameController/GameController.h>
@@ -54,7 +54,7 @@ static GCController *pad_at(DWORD i) {
 }
 
 static int fake_pad(DWORD i, XINPUT_GAMEPAD *g) {
-    const char *f = getenv("WISPS_FAKE_PAD");
+    const char *f = getenv("GLADE_FAKE_PAD");
     if (!f || i != 0) return 0;
     memset(g, 0, sizeof *g);
     g->buttons = (uint16_t)strtoul(f, NULL, 16);

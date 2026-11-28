@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "wisps_mod.h"
+#include "glade_mod.h"
 
 static void (*set_target_fps)(int);
 static int (*get_target_fps)(void);
@@ -18,7 +18,7 @@ static void (*set_vsync)(int);
 static int cap = 60, vsync;
 static void (*say)(const char *, ...);
 
-int wisps_mod_init(const wisps_mod_api *api) {
+int glade_mod_init(const glade_mod_api *api) {
     if (api->version < 1) return 1;
     say = api->log;
     set_target_fps = (void (*)(int))api->engine("UnityEngine.Application::set_targetFrameRate");
@@ -35,7 +35,7 @@ int wisps_mod_init(const wisps_mod_api *api) {
     return 0;
 }
 
-void wisps_mod_frame(int frame) {
+void glade_mod_frame(int frame) {
     if (frame % 60) return;
     if (vsync) { set_vsync(1); set_target_fps(-1); return; }
     if (get_target_fps() != cap) {

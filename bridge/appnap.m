@@ -3,7 +3,7 @@
 // focus a capped game drops to under 20 fps (uncapped it never waits, so it was not affected).
 #import <Foundation/Foundation.h>
 
-void wisps_no_app_nap(void) {
+void glade_no_app_nap(void) {
     static id activity;
     if (activity) return;
     activity = [[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical

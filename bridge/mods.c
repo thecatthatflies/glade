@@ -1,6 +1,6 @@
-// Mod loader: native dylibs from ~/Library/Application Support/Ori WotW/Mods (see
-// tools/mods/wisps_mod.h for the mod API). Mods load on the first frame, in file name order,
-// and get a callback every frame after that (moon_icalls.c calls wisps_mods_tick once per
+// Mod loader: native dylibs from ~/Library/Application Support/Glade/Mods (see
+// tools/mods/glade_mod.h for the mod API). Mods load on the first frame, in file name order,
+// and get a callback every frame after that (moon_icalls.c calls glade_mods_tick once per
 // engine frame, with Time.frameCount).
 #include <dirent.h>
 #include <dlfcn.h>
@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../tools/mods/wisps_mod.h"
+#include "../tools/mods/glade_mod.h"
 
 void *bridge_mac_icall(const char *name);   // callbacks.c
 
@@ -37,11 +37,11 @@ static void *api_il2cpp(const char *name) {
 static int by_name(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 static void load_all(void) {
-    if (getenv("WISPS_NO_MODS") || getenv("WISPS_ICALL_SIGS")) return;
+    if (getenv("GLADE_NO_MODS") || getenv("GLADE_ICALL_SIGS")) return;
     static char dir[1024], settings[1024];
-    const char *home = getenv("HOME") ? getenv("HOME") : "";
-    snprintf(settings, sizeof settings, "%s/Library/Application Support/Ori WotW", home);
-    if (getenv("WISPS_MODS_DIR")) snprintf(dir, sizeof dir, "%s", getenv("WISPS_MODS_DIR"));
+    extern const char *glade_settings_dir(void);   // loader/misc.c (moves the old folder over)
+    snprintf(settings, sizeof settings, "%s", glade_settings_dir());
+    if (getenv("GLADE_MODS_DIR")) snprintf(dir, sizeof dir, "%s", getenv("GLADE_MODS_DIR"));
     else snprintf(dir, sizeof dir, "%s/Mods", settings);
     DIR *d = opendir(dir);
     if (!d) return;                          // no Mods folder: nothing to do, nothing said
@@ -53,22 +53,22 @@ static void load_all(void) {
     }
     closedir(d);
     qsort(names, n, sizeof *names, by_name);
-    static wisps_mod_api api;
-    api = (wisps_mod_api){WISPS_MOD_API_VERSION, api_il2cpp, bridge_mac_icall, mod_log, dir, settings};
+    static glade_mod_api api;
+    api = (glade_mod_api){GLADE_MOD_API_VERSION, api_il2cpp, bridge_mac_icall, mod_log, dir, settings};
     fprintf(stderr, "[mods] %d mod%s in %s\n", n, n == 1 ? "" : "s", dir);
     for (int i = 0; i < n; i++) {
         char path[1300];
         snprintf(path, sizeof path, "%s/%s", dir, names[i]);
         current = names[i];
         void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-        int (*init)(const wisps_mod_api *) = h ? (int (*)(const wisps_mod_api *))dlsym(h, "wisps_mod_init") : NULL;
+        int (*init)(const glade_mod_api *) = h ? (int (*)(const glade_mod_api *))dlsym(h, "glade_mod_init") : NULL;
         if (!h) fprintf(stderr, "[mods] %s: not loaded: %s\n", names[i], dlerror());
-        else if (!init) { fprintf(stderr, "[mods] %s: no wisps_mod_init, skipped\n", names[i]); dlclose(h); }
+        else if (!init) { fprintf(stderr, "[mods] %s: no glade_mod_init, skipped\n", names[i]); dlclose(h); }
         else if (init(&api) != 0) { fprintf(stderr, "[mods] %s: its init failed, unloaded\n", names[i]); dlclose(h); }
         else if (nmods < MAX_MODS) {
             mod *m = &mods[nmods++];
             snprintf(m->name, sizeof m->name, "%s", names[i]);
-            m->frame = (void (*)(int))dlsym(h, "wisps_mod_frame");
+            m->frame = (void (*)(int))dlsym(h, "glade_mod_frame");
             fprintf(stderr, "[mods] %s: loaded\n", names[i]);
         }
         current = NULL;
@@ -76,7 +76,7 @@ static void load_all(void) {
     }
 }
 
-void wisps_mods_tick(int frame) {
+void glade_mods_tick(int frame) {
     static int loaded;
     if (!loaded) { loaded = 1; load_all(); }
     for (int i = 0; i < nmods; i++) {

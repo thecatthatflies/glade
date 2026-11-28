@@ -9,11 +9,11 @@ pointers, enums and bool/ints are integer-class; float -> float, double -> doubl
 Value structs passed or returned by value are listed as unsupported (reported, not bridged).
 
 Only names in the icall list (what Unity actually registers; capture it with
-WISPS_ICALL_LOG=<file> when running the player) are generated. Il2CppDumper does not mark
+GLADE_ICALL_LOG=<file> when running the player) are generated. Il2CppDumper does not mark
 icalls as extern, so every method in the dump is a candidate signature.
 
 usage: gen_typed_icalls.py <dump.cs> <icall names file> <out.c>
-       gen_typed_icalls.py <icall signatures file> <out.c>   (WISPS_ICALL_SIGS output; what the
+       gen_typed_icalls.py <icall signatures file> <out.c>   (GLADE_ICALL_SIGS output; what the
        installer uses, no decompiler needed)
 """
 import re
@@ -29,7 +29,7 @@ KIND_C = {"I": ("void *", "I"), "F": ("float", "F"), "D": ("double", "F"), "S": 
 
 
 def from_sigs(sigs_path):
-    """Entries from the bridge's own signature dump (WISPS_ICALL_SIGS): no decompiler needed."""
+    """Entries from the bridge's own signature dump (GLADE_ICALL_SIGS): no decompiler needed."""
     entries, unsupported = [], []
     for line in open(sigs_path):
         parts = line.rstrip("\n").split("\t")

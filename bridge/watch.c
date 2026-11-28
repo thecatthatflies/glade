@@ -1,6 +1,6 @@
-// WISPS_WATCH: print game state (managed fields) while the game runs, to see what it waits for.
+// GLADE_WATCH: print game state (managed fields) while the game runs, to see what it waits for.
 //
-//   WISPS_WATCH="<entry>,<entry>,..."   WISPS_WATCH_EVERY=<frames> (default 600)
+//   GLADE_WATCH="<entry>,<entry>,..."   GLADE_WATCH_EVERY=<frames> (default 600)
 //   entry:  Class:staticField[.field...]   a static field, then fields of the objects it points to
 //           @Class.field[.field...]        fields of the first live object of a UnityEngine.Object
 //           @Ns.Class:field[.field...]     the same for a class in a namespace
@@ -184,7 +184,7 @@ static void watch_entry(const char *e, char *out, size_t n) {
     follow(*(Il2CppObject **)v, dot + 1, out, n);
 }
 
-// WISPS_INVOKE="<frame>:<Class>:<staticField>[.field...]:<Method>[=<arg>][;...]": debugging, call a
+// GLADE_INVOKE="<frame>:<Class>:<staticField>[.field...]:<Method>[=<arg>][;...]": debugging, call a
 // method on the object reached, at that frame (e.g. a save, or a settings setter). The optional
 // argument is an int (also bools and enums), a float ("0.5") or a Vector2 ("1920,1080").
 Il2CppObject *il2cpp_runtime_invoke(const MethodInfo *method, void *obj, void **params, Il2CppException **exc);
@@ -223,7 +223,7 @@ static void invoke_one(int frame, char *buf) {
 }
 
 static void invoke_tick(int frame) {
-    const char *spec = getenv("WISPS_INVOKE");
+    const char *spec = getenv("GLADE_INVOKE");
     if (!spec) return;
     char all[2048]; snprintf(all, sizeof all, "%s", spec);
     char *save = NULL;
@@ -234,13 +234,13 @@ static void invoke_tick(int frame) {
     }
 }
 
-void wisps_watch_tick(int frame) {
+void glade_watch_tick(int frame) {
     invoke_tick(frame);
     static const char *spec;
     static int every = -1;
     if (every < 0) {
-        spec = getenv("WISPS_WATCH");
-        const char *e = getenv("WISPS_WATCH_EVERY");
+        spec = getenv("GLADE_WATCH");
+        const char *e = getenv("GLADE_WATCH_EVERY");
         every = e ? atoi(e) : 600;
         if (every <= 0) every = 600;
     }

@@ -7,7 +7,7 @@ python3 bridge/gen_bridge.py "$L" bridge/il2cpp_forward.c >/dev/null
 [ -f bridge/icall_thunks.c ] || python3 bridge/gen_icall_thunks.py
 # Exact thunks for icalls with float/double parameters. Generated from the icall signatures the
 # bridge reads from the game's own metadata (run the player once with
-# WISPS_ICALL_SIGS=build/icall_sigs.txt; the installer does this), else from an Il2CppDumper dump,
+# GLADE_ICALL_SIGS=build/icall_sigs.txt; the installer does this), else from an Il2CppDumper dump,
 # else empty (enough for that first run).
 if [ ! -f bridge/typed_icalls.c ]; then
   if [ -f build/icall_sigs.txt ]; then

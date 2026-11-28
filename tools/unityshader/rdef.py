@@ -36,7 +36,7 @@ def _var_size(v):
     return 16 * regs * (n - 1) + elem
 
 
-PAD_PREFIX = "_wisps_pad"
+PAD_PREFIX = "_glade_pad"
 
 
 def padded(cb):
@@ -150,7 +150,7 @@ def build_rdef(sub, shader_version, extra_bindings=(), bind_info=(), texture_ret
         return string_at[s]
 
     out = bytearray(struct.pack("<7I", len(cb_list), cb_off, len(bindings), res_off,
-                                shader_version, 0, sref("wisps-port rdef")))
+                                shader_version, 0, sref("glade rdef")))
     for name, typ, ret, dim, samples, bind, count, flags in bindings:
         out += struct.pack("<8I", sref(name), typ, ret, dim, samples, bind, count, flags)
     vi = 0

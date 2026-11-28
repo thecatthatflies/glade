@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build "Ori and the Will of the Wisps" for macOS from your own copy of the game.
+# Glade: build "Ori and the Will of the Wisps" for macOS from your own copy of the game.
 #
 # usage: tools/installer/install.sh [game folder]
 #
@@ -17,11 +17,11 @@
 #   6. builds the app into ~/Applications
 #
 # Environment:
-#   WISPS_APP_DIR      where the app goes (default ~/Applications)
-#   WISPS_WORK         working folder (default ~/Library/Application Support/Ori WotW/Build, ~12 GB
+#   GLADE_APP_DIR      where the app goes (default ~/Applications)
+#   GLADE_WORK         working folder (default ~/Library/Application Support/Glade/Build, ~12 GB
 #                      while building; the converted data is cloned, not copied, on APFS)
-#   WISPS_UNITY_PKGS   a folder that already holds the two Unity installers (skips the download)
-#   WISPS_HLSLCC_SRC   an HLSLcc source folder to use instead of cloning it
+#   GLADE_UNITY_PKGS   a folder that already holds the two Unity installers (skips the download)
+#   GLADE_HLSLCC_SRC   an HLSLcc source folder to use instead of cloning it
 set -euo pipefail
 
 UNITY_VERSION=2018.4.24f1
@@ -36,8 +36,8 @@ HLSLCC_COMMIT=3ea1fcd
 APP_NAME="Ori and the Will of the Wisps.app"
 
 SRC="$(cd "$(dirname "$0")/../.." && pwd)"
-WORK="${WISPS_WORK:-$HOME/Library/Application Support/Ori WotW/Build}"
-APP_DIR="${WISPS_APP_DIR:-$HOME/Applications}"
+WORK="${GLADE_WORK:-$HOME/Library/Application Support/Glade/Build}"
+APP_DIR="${GLADE_APP_DIR:-$HOME/Applications}"
 LOG="$WORK/install.log"
 
 step() { printf '\n==> %s\n' "$*"; }
@@ -54,7 +54,7 @@ if [ "$(uname -m)" = arm64 ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
 fi
 
 # ---- 2. the game --------------------------------------------------------------------------
-GAME="${1:-${WISPS_GAME_DIR:-}}"
+GAME="${1:-${GLADE_GAME_DIR:-}}"
 if [ -z "$GAME" ]; then
   for g in "$HOME/Games/Ori-WotW-PC" "$HOME/Games/Ori and the Will of the Wisps" "/Applications/Ori and the Will of the Wisps PC"; do
     [ -f "$g/GameAssembly.dll" ] && GAME="$g" && break
@@ -74,14 +74,14 @@ mkdir -p "$WORK/src"
 rsync -a --delete --exclude .git --exclude build --exclude 'tools/unity' --exclude 'tools/dl' \
   --exclude 'tools/HLSLcc' --exclude analysis --exclude research --exclude game-files \
   --exclude 'bridge/typed_icalls.c' --exclude 'bridge/*.dylib' --exclude 'tools/dxbc2metal/dxbc2metal' \
-  --exclude 'loader/wisps-loader' "$SRC/" "$WORK/src/"
+  --exclude 'loader/glade-loader' "$SRC/" "$WORK/src/"
 cd "$WORK/src"
 
 # ---- 3. Unity's Mac player ----------------------------------------------------------------
 fetch_pkg() {   # name sha256 url-path
   local name=$1 sum=$2 path=$3 f="$WORK/dl/$1"
   mkdir -p "$WORK/dl"
-  if [ -n "${WISPS_UNITY_PKGS:-}" ] && [ -f "$WISPS_UNITY_PKGS/$name" ]; then f="$WISPS_UNITY_PKGS/$name"; fi
+  if [ -n "${GLADE_UNITY_PKGS:-}" ] && [ -f "$GLADE_UNITY_PKGS/$name" ]; then f="$GLADE_UNITY_PKGS/$name"; fi
   if [ ! -f "$f" ] || [ "$(shasum -a 256 "$f" | cut -d' ' -f1)" != "$sum" ]; then
     echo "downloading $name from Unity ($UNITY_BASE/$path)"
     curl -fL --progress-bar -o "$WORK/dl/$name.part" "$UNITY_BASE/$path" || fail "could not download $name"
@@ -111,8 +111,8 @@ fi
 # ---- 4. HLSLcc and the shader translator ----------------------------------------------------
 step "Building the shader translator (Unity's HLSLcc)"
 if [ ! -x tools/dxbc2metal/dxbc2metal ]; then
-  if [ -n "${WISPS_HLSLCC_SRC:-}" ]; then
-    rm -rf tools/HLSLcc; cp -R "$WISPS_HLSLCC_SRC" tools/HLSLcc; rm -rf tools/HLSLcc/build
+  if [ -n "${GLADE_HLSLCC_SRC:-}" ]; then
+    rm -rf tools/HLSLcc; cp -R "$GLADE_HLSLCC_SRC" tools/HLSLcc; rm -rf tools/HLSLcc/build
   else
     rm -rf tools/HLSLcc
     git clone -q "$HLSLCC_REPO" tools/HLSLcc >>"$LOG" 2>&1 || fail "could not get HLSLcc from GitHub"
@@ -135,7 +135,7 @@ fi
 
 # ---- 5. shaders and data --------------------------------------------------------------------
 step "Translating the game's shaders to Metal (a few minutes)"
-export WISPS_GAME_DIR="$GAME"
+export GLADE_GAME_DIR="$GAME"
 tools/unityshader/addmetal_all.sh "$GAME/oriandthewillofthewisps-pc_Data" "$(sysctl -n hw.ncpu)" >>"$LOG" 2>&1 || true
 if grep -q "^FAILED" build/metal-data/log.txt 2>/dev/null || [ "$(grep -c "HLSLcc failed" build/metal-data/log.txt 2>/dev/null || true)" -gt 50 ]; then
   fail "shader translation failed (see $WORK/src/build/metal-data/log.txt)"
@@ -144,11 +144,11 @@ fi
 # ---- 6. the app -----------------------------------------------------------------------------
 APP="$APP_DIR/$APP_NAME"
 step "Building the app"
-export WISPS_APP="$APP"
+export GLADE_APP="$APP"
 if [ ! -f build/icall_sigs.txt ]; then
   # First pass: the bridge reads the engine calls' signatures from the game's own metadata.
   tools/make_app.sh nondevelopment >>"$LOG" 2>&1 || fail "could not build the app (see $LOG)"
-  WISPS_ICALL_SIGS="$PWD/build/icall_sigs.txt" "$APP/Contents/MacOS/UnityPlayer" -batchmode -nographics -logFile - >>"$LOG" 2>&1 || true
+  GLADE_ICALL_SIGS="$PWD/build/icall_sigs.txt" "$APP/Contents/MacOS/UnityPlayer" -batchmode -nographics -logFile - >>"$LOG" 2>&1 || true
   [ -s build/icall_sigs.txt ] || fail "could not read the engine calls' signatures (see $LOG)"
   rm -f bridge/typed_icalls.c
 fi
@@ -156,4 +156,4 @@ tools/make_app.sh nondevelopment >>"$LOG" 2>&1 || fail "could not build the app 
 
 step "Done"
 echo "Installed: $APP"
-echo "Saves and settings: ~/Library/Application Support/Ori WotW"
+echo "Saves and settings: ~/Library/Application Support/Glade"

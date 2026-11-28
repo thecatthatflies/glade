@@ -562,8 +562,8 @@ static WINAPI void hdr_paper(float v) { hdr_values[2] = v; }
 static WINAPI void hdr_shoulder(float v) { hdr_values[3] = v; }
 static WINAPI void hdr_tvmax(float v) { hdr_values[4] = v; }
 static WINAPI void hdr_tvmin(float v) { hdr_values[5] = v; }
-// HDR output is not wired to EDR yet: report it as unavailable unless WISPS_HDR is set.
-static WINAPI u8 screen_hdr_compatible(void) { return getenv("WISPS_HDR") != NULL; }
+// HDR output is not wired to EDR yet: report it as unavailable unless GLADE_HDR is set.
+static WINAPI u8 screen_hdr_compatible(void) { return getenv("GLADE_HDR") != NULL; }
 
 static double load_slice[5] = {2, 4, 10, 0, 50};   // ThreadPriority Low, BelowNormal, Normal, -, High (ms)
 static double load_slice_default(int p) { static const double d[5] = {2, 4, 10, 10, 50}; return p >= 0 && p < 5 ? d[p] : 10; }
@@ -783,15 +783,15 @@ void moon_register_icalls(void (WINAPI *add)(const char *, void *)) {
 // Wrap engine icalls whose behaviour Moon's API extends. Returns the replacement (Windows
 // convention) or NULL to register the engine's own function as usual.
 // Moon's NanoProfiler calls this once a frame, which makes it a handy per-frame hook:
-// WISPS_SCREENSHOT=<png path>@<frame>[,<frame>...] saves those frames with
+// GLADE_SCREENSHOT=<png path>@<frame>[,<frame>...] saves those frames with
 // ScreenCapture.CaptureScreenshot ("%d" in the path becomes the frame number). The window itself
 // can be hidden by Stage Manager or another Space; a screenshot from outside can't see it.
-void wisps_watch_tick(int frame);         // watch.c
-void wisps_rtdump_tick(int frame);        // rtdump.c
-void wisps_mtl_trace_frame(int on);       // mtltrace.m
-void wisps_keys_tick(int frame);          // keys.m
-void wisps_mods_tick(int frame);          // mods.c
-void wisps_no_app_nap(void);              // appnap.m
+void glade_watch_tick(int frame);         // watch.c
+void glade_rtdump_tick(int frame);        // rtdump.c
+void glade_mtl_trace_frame(int on);       // mtltrace.m
+void glade_keys_tick(int frame);          // keys.m
+void glade_mods_tick(int frame);          // mods.c
+void glade_no_app_nap(void);              // appnap.m
 void plugins_wwise_debug(int frame);      // loader/plugins.c
 void bridge_dump_icall_sigs(const char *path);   // callbacks.c
 static const char *obj_name(void *o, char *buf, size_t n);
@@ -803,7 +803,7 @@ static WINAPI void frame_timings_capture(void) {
     static char path[1024];
     if (!parsed) {
         parsed = 1;
-        const char *env = getenv("WISPS_SCREENSHOT");
+        const char *env = getenv("GLADE_SCREENSHOT");
         const char *sep = env ? strrchr(env, '@') : NULL;
         if (sep && (size_t)(sep - env) < sizeof path) {
             memcpy(path, env, sep - env);
@@ -811,14 +811,14 @@ static WINAPI void frame_timings_capture(void) {
                 frames[nframes++] = atoi(q);
         }
     }
-    if (getenv("WISPS_TRACE_CAPS") && (frame == 1 || frame == 300)) {
+    if (getenv("GLADE_TRACE_CAPS") && (frame == 1 || frame == 300)) {
         MAC(fs, bool (*)(int, int), "SystemInfo::IsFormatSupported");
         fprintf(stderr, "[moon] frame %d: IsFormatSupported(R32_UInt, Render) = %d\n", frame, fs(37, 3));
     }
     g_frame = ++frame;
-    if (frame == 1) wisps_no_app_nap();
+    if (frame == 1) glade_no_app_nap();
     no_cull_forget_all();
-    const char *setg = getenv("WISPS_SET_GLOBAL");     // "name=x,y,z,w;...": debugging, force shader globals
+    const char *setg = getenv("GLADE_SET_GLOBAL");     // "name=x,y,z,w;...": debugging, force shader globals
     if (setg) {
         MAC(set_vec, void (*)(int, float *), "Shader::SetGlobalVectorImpl_Injected");
         MAC(prop_id, int (*)(void *), "Shader::PropertyToID");
@@ -834,7 +834,7 @@ static WINAPI void frame_timings_capture(void) {
             set_vec(prop_id(string_new(e)), v);
         }
     }
-    const char *white = getenv("WISPS_WHITE_MAINTEX");  // "renderer,...": debugging, give their materials a white _MainTex
+    const char *white = getenv("GLADE_WHITE_MAINTEX");  // "renderer,...": debugging, give their materials a white _MainTex
     if (white && frame % 30 == 0) {
         MAC(find_all, void *(*)(void *), "Object::FindObjectsOfType");
         MAC(get_go, void *(*)(void *), "Component::get_gameObject");
@@ -854,21 +854,21 @@ static WINAPI void frame_timings_capture(void) {
             if (mat) set_tex(mat, prop_id(string_new("_MainTex")), white_tex());
         }
     }
-    wisps_watch_tick(frame);
-    wisps_rtdump_tick(frame);
-    wisps_keys_tick(frame);
-    if (frame == 1 && getenv("WISPS_ICALL_SIGS")) {     // installer: icall signatures, then quit
-        bridge_dump_icall_sigs(getenv("WISPS_ICALL_SIGS"));
+    glade_watch_tick(frame);
+    glade_rtdump_tick(frame);
+    glade_keys_tick(frame);
+    if (frame == 1 && getenv("GLADE_ICALL_SIGS")) {     // installer: icall signatures, then quit
+        bridge_dump_icall_sigs(getenv("GLADE_ICALL_SIGS"));
         fflush(NULL);
         _exit(0);
     }
     plugins_wwise_debug(frame);
-    const char *sample_at = getenv("WISPS_SAMPLE_AT");   // "<frame>[:<seconds>]": profile with macOS sample(1)
+    const char *sample_at = getenv("GLADE_SAMPLE_AT");   // "<frame>[:<seconds>]": profile with macOS sample(1)
     if (sample_at && frame == atoi(sample_at)) {
         char pid[16], secs[16], path[1100];
         snprintf(pid, sizeof pid, "%d", getpid());
         snprintf(secs, sizeof secs, "%d", strchr(sample_at, ':') ? atoi(strchr(sample_at, ':') + 1) : 10);
-        snprintf(path, sizeof path, "%s/sample_%d.txt", getenv("WISPS_SAMPLE_DIR") ? getenv("WISPS_SAMPLE_DIR") : "/tmp", frame);
+        snprintf(path, sizeof path, "%s/sample_%d.txt", getenv("GLADE_SAMPLE_DIR") ? getenv("GLADE_SAMPLE_DIR") : "/tmp", frame);
         char *argv[] = {"/usr/bin/sample", pid, secs, "-mayDie", "-file", path, NULL};
         pid_t child;
         extern char **environ;
@@ -876,8 +876,8 @@ static WINAPI void frame_timings_capture(void) {
             fprintf(stderr, "[moon] frame %d: sampling for %s s into %s\n", frame, secs, path);
     }
     static int mtl_frame = -1;
-    if (mtl_frame == -1) mtl_frame = getenv("WISPS_MTL_TRACE") ? atoi(getenv("WISPS_MTL_TRACE")) : 0;
-    if (mtl_frame > 0) wisps_mtl_trace_frame(frame >= mtl_frame && frame <= mtl_frame + 1);   // two frames: one full frame sits between hooks
+    if (mtl_frame == -1) mtl_frame = getenv("GLADE_MTL_TRACE") ? atoi(getenv("GLADE_MTL_TRACE")) : 0;
+    if (mtl_frame > 0) glade_mtl_trace_frame(frame >= mtl_frame && frame <= mtl_frame + 1);   // two frames: one full frame sits between hooks
     // Moon's profiler hook runs twice a frame once the title screen is up, so the frame rate and
     // the mods' per-frame callback go by the engine's own frame count.
     MAC(unity_frame_count, int (*)(void), "Time::get_frameCount");
@@ -885,8 +885,8 @@ static WINAPI void frame_timings_capture(void) {
     int uf = unity_frame_count();
     if (uf != last_unity_frame) {
         last_unity_frame = uf;
-        wisps_mods_tick(uf);
-        if (uf % 120 == 0 && getenv("WISPS_FPS")) {           // frame rate, every 120 frames
+        glade_mods_tick(uf);
+        if (uf % 120 == 0 && getenv("GLADE_FPS")) {           // frame rate, every 120 frames
             static struct timespec last;
             struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
             if (last.tv_sec) {
@@ -990,7 +990,7 @@ static Arr *int_array(Arr *old, int n) {
     return array_new(int_class, (uintptr_t)(n > 16 ? n : 16));
 }
 typedef struct { void *r; uint32_t mask; float zmin, zmax; } cat_candidate;
-int wisps_cat_candidates, wisps_cat_renderers;
+int glade_cat_candidates, glade_cat_renderers;
 static void fill_categories(const uint8_t *moon_params, const uint8_t *stock_params, uint8_t *moon_results) {
     Arr *out = *(Arr **)(moon_results + 0x18);
     const uint8_t *rc = moon_params + 0x624;
@@ -1016,7 +1016,7 @@ static void fill_categories(const uint8_t *moon_params, const uint8_t *stock_par
                 if (ncand_ids == cap_cand_ids) { cap_cand_ids = cap_cand_ids ? 2 * cap_cand_ids : 256; cand_ids = realloc(cand_ids, cap_cand_ids * sizeof *cand_ids); }
                 cand_ids[ncand_ids++] = instance_id(r);
             }
-            wisps_cat_renderers = ARRN(all);
+            glade_cat_renderers = ARRN(all);
         }
         ncand = 0;
         if (cap_cand < ncand_ids) { cap_cand = ncand_ids; cand = realloc(cand, cap_cand * sizeof *cand); }
@@ -1024,7 +1024,7 @@ static void fill_categories(const uint8_t *moon_params, const uint8_t *stock_par
             void *r = from_id(cand_ids[i]);
             if (r) cand[ncand++] = (cat_candidate){r, ren_get_cull(r), 0, 0};
         }
-        wisps_cat_candidates = ncand;
+        glade_cat_candidates = ncand;
     }
     // Visible ones: enabled, not hidden by Moon, layer in the culling mask, bounds in the frustum.
     MAC(r_enabled, u8 (*)(void *), "Renderer::get_enabled");
@@ -1107,7 +1107,7 @@ static void (*real_cull)(void *, void *, void *);
 // renderer, clipped in the shader, which multiplied the render thread's work. Now a slice's
 // DrawRenderers (recognised by the _LayeredRender range the game set
 // just before) gets a cull of only that band: the camera frustum plus two planes in z.
-// WISPS_NO_SLICE_CULL turns this off.
+// GLADE_NO_SLICE_CULL turns this off.
 static struct {
     uint8_t params[STOCK_CULLPARAMS] __attribute__((aligned(16)));
     void *render_loop;                        // ScriptableRenderContext value (its m_Ptr), not the caller's pointer
@@ -1182,7 +1182,7 @@ static WINAPI void ov_cull(uint8_t *moon_params, void *render_loop, uint8_t *moo
         for (int k = 0; k < ns && k < 7; k++) fprintf(stderr, " %g", ((const float *)(rc + 0xA4))[k]);
         fprintf(stderr, "  results array %p callback %p\n", *(void **)(moon_results + 0x18), *(void **)(moon_results + 0x20));
     }
-    if (getenv("WISPS_NO_OCCLUSION")) *cull_flags &= ~2;   // debugging: CullFlag.OcclusionCull off
+    if (getenv("GLADE_NO_OCCLUSION")) *cull_flags &= ~2;   // debugging: CullFlag.OcclusionCull off
     void *results[5] = {
         *(void **)(moon_results + 0x00), *(void **)(moon_results + 0x08), *(void **)(moon_results + 0x10),
         *(void **)(moon_results + 0x28), *(void **)(moon_results + 0x30),
@@ -1209,17 +1209,17 @@ static WINAPI void ov_cull(uint8_t *moon_params, void *render_loop, uint8_t *moo
     real_cull(params, render_loop, results);
     no_cull_note(results[3], no_cull_result, no_cull);
     slice_cull_note(params, render_loop, results);
-    if (!getenv("WISPS_NO_CATEGORIES")) {
+    if (!getenv("GLADE_NO_CATEGORIES")) {
         struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
         fill_categories(moon_params, params, moon_results);
         clock_gettime(CLOCK_MONOTONIC, &t1);
         static double total; static int calls;
         total += (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
-        if (++calls % 600 == 0 && getenv("WISPS_FPS")) {
-            extern int wisps_cat_candidates, wisps_cat_renderers;
+        if (++calls % 600 == 0 && getenv("GLADE_FPS")) {
+            extern int glade_cat_candidates, glade_cat_renderers;
             fprintf(stderr, "[moon] culling categories: %.2f ms per cull (%d of %d renderers have categories)\n", total / 600,
-                    wisps_cat_candidates, wisps_cat_renderers);
+                    glade_cat_candidates, glade_cat_renderers);
             total = 0;
         }
     }
@@ -1229,11 +1229,11 @@ static WINAPI void ov_cull(uint8_t *moon_params, void *render_loop, uint8_t *moo
 }
 
 // ---- frame trace ----------------------------------------------------------------------------
-// WISPS_TRACE_FRAME=<n>: log the blits and draws issued during frame n (and n+1): material and
+// GLADE_TRACE_FRAME=<n>: log the blits and draws issued during frame n (and n+1): material and
 // shader names and render targets, to see which pass produces what reaches the screen.
 static int trace_frame = -2;
 static bool tracing(void) {
-    if (trace_frame == -2) { const char *e = getenv("WISPS_TRACE_FRAME"); trace_frame = e ? atoi(e) : -1; }
+    if (trace_frame == -2) { const char *e = getenv("GLADE_TRACE_FRAME"); trace_frame = e ? atoi(e) : -1; }
     return trace_frame >= 0 && (g_frame == trace_frame || g_frame == trace_frame + 1);
 }
 static void utf16_to(const void *str, char *out, size_t n) {
@@ -1304,7 +1304,7 @@ static WINAPI void tr_cb_draw_mesh(void *cb, void *mesh, void *m4, void *mat, in
 }
 static void (*real_cb_draw_proc)(void *, void *, void *, int, int, int, int, void *);
 static WINAPI void tr_cb_draw_proc(void *cb, void *m4, void *mat, int pass, int topo, int vc, int ic, void *props) {
-    const char *skip = getenv("WISPS_SKIP_PASS");      // "<shader>:<pass>[,...]": debugging, drop those draws
+    const char *skip = getenv("GLADE_SKIP_PASS");      // "<shader>:<pass>[,...]": debugging, drop those draws
     if (skip && mat) {
         char c[300], want[300];
         MAC(get_shader, void *(*)(void *), "Material::get_shader");
@@ -1313,7 +1313,7 @@ static WINAPI void tr_cb_draw_proc(void *cb, void *m4, void *mat, int pass, int 
         for (const char *q = skip; q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL)   // comma list
             if (!strncmp(q, want, strlen(want)) && (q[strlen(want)] == ',' || !q[strlen(want)])) return;
     }
-    const char *show = getenv("WISPS_SHOW_RT");        // "<RenderTexture instance id>": debugging
+    const char *show = getenv("GLADE_SHOW_RT");        // "<RenderTexture instance id>": debugging
     if (show && mat) {                                  // show that render texture in the final blit
         char c[160];
         MAC(get_shader, void *(*)(void *), "Material::get_shader");
@@ -1339,7 +1339,7 @@ static WINAPI void tr_cb_draw_proc(void *cb, void *m4, void *mat, int pass, int 
             }
             if (rt) set_tex(mat, prop_id(string_new("_MainTex")), rt);
             static int said;
-            if (!said++) { char rn[96]; fprintf(stderr, "[moon] WISPS_SHOW_RT: %s '%s' into %s\n", rt ? "showing" : "no object", rt ? obj_name(rt, rn, sizeof rn) : show, c); }
+            if (!said++) { char rn[96]; fprintf(stderr, "[moon] GLADE_SHOW_RT: %s '%s' into %s\n", rt ? "showing" : "no object", rt ? obj_name(rt, rn, sizeof rn) : show, c); }
         }
     }
     if (tracing()) { char c[300];
@@ -1359,7 +1359,7 @@ static WINAPI void tr_cb_set_gvec(void *cb, int id, float *v) {   // CommandBuff
         DLL(string_new, void *(WINAPI *)(const char *), "il2cpp_string_new");
         layered = prop_id(string_new("_LayeredRender"));
     }
-    const char *force = getenv("WISPS_CB_SET_GLOBAL");   // "name=x,y,z,w;...": debugging, replace these values
+    const char *force = getenv("GLADE_CB_SET_GLOBAL");   // "name=x,y,z,w;...": debugging, replace these values
     float forced[4];
     if (force) {
         MAC(prop_id, int (*)(void *), "Shader::PropertyToID");
@@ -1385,7 +1385,7 @@ static WINAPI void tr_cb_set_gvec(void *cb, int id, float *v) {   // CommandBuff
     real_cb_set_gvec(cb, id, v);
 }
 static void (*real_draw_renderers)(void *, void *, void *, void *);
-// WISPS_OVERRIDE_SHADER=<shader name>: debugging, draw every DrawRenderers call with a material of
+// GLADE_OVERRIDE_SHADER=<shader name>: debugging, draw every DrawRenderers call with a material of
 // that shader (pass 0), to tell a shader that outputs nothing from a draw that never happens.
 static int override_material_id(void) {
     static int id = -1;
@@ -1400,25 +1400,25 @@ static int override_material_id(void) {
     MAC(find_shader, void *(*)(void *), "Shader::Find");
     MAC(create, void (*)(void *, void *), "Material::CreateWithShader");
     MAC(id_offset, int (*)(void), "Object::GetOffsetOfInstanceIDInCPlusPlusObject");
-    void *shader = find_shader(string_new(getenv("WISPS_OVERRIDE_SHADER")));
+    void *shader = find_shader(string_new(getenv("GLADE_OVERRIDE_SHADER")));
     void *klass = class_from_name(asm_image(asm_open(domain_get(), "UnityEngine.CoreModule")), "UnityEngine", "Material");
-    if (!shader || !klass) { fprintf(stderr, "[moon] WISPS_OVERRIDE_SHADER: no shader %s\n", getenv("WISPS_OVERRIDE_SHADER")); return 0; }
+    if (!shader || !klass) { fprintf(stderr, "[moon] GLADE_OVERRIDE_SHADER: no shader %s\n", getenv("GLADE_OVERRIDE_SHADER")); return 0; }
     void *mat = object_new(klass);
     create(mat, shader);
     uint8_t *native = *(uint8_t **)((uint8_t *)mat + 0x10);   // Object.m_CachedPtr
     id = native ? *(int32_t *)(native + id_offset()) : 0;
-    fprintf(stderr, "[moon] WISPS_OVERRIDE_SHADER: material %d\n", id);
+    fprintf(stderr, "[moon] GLADE_OVERRIDE_SHADER: material %d\n", id);
     return id;
 }
 static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *fsettings) {
-    if (getenv("WISPS_OVERRIDE_SHADER")) {
+    if (getenv("GLADE_OVERRIDE_SHADER")) {
         *(int32_t *)((uint8_t *)draw + 0x128) = override_material_id();   // m_OverrideMaterialInstanceId
         *(int32_t *)((uint8_t *)draw + 0x12C) = 0;                        // m_OverrideMaterialPassIdx
     }
-    if (getenv("WISPS_SKIP_LAYERS"))           // debugging: "<hex mask>", leave those layers out of every draw
-        ((int32_t *)fsettings)[2] &= ~(int32_t)strtoul(getenv("WISPS_SKIP_LAYERS"), NULL, 16);
-    if (getenv("WISPS_NO_SRP_BATCHER")) *(int32_t *)((uint8_t *)draw + 0x130) = 0;   // DrawRendererSettings.useSRPBatcher
-    if (getenv("WISPS_DRAW_ALL")) {           // debugging: no layer / rendering-layer filtering
+    if (getenv("GLADE_SKIP_LAYERS"))           // debugging: "<hex mask>", leave those layers out of every draw
+        ((int32_t *)fsettings)[2] &= ~(int32_t)strtoul(getenv("GLADE_SKIP_LAYERS"), NULL, 16);
+    if (getenv("GLADE_NO_SRP_BATCHER")) *(int32_t *)((uint8_t *)draw + 0x130) = 0;   // DrawRendererSettings.useSRPBatcher
+    if (getenv("GLADE_DRAW_ALL")) {           // debugging: no layer / rendering-layer filtering
         ((int32_t *)fsettings)[2] = -1;
         ((int32_t *)fsettings)[3] = -1;
     }
@@ -1435,7 +1435,7 @@ static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *
         }
         os_unfair_lock_unlock(&tab_lock);
         fprintf(stderr, "[trace %d] side table: %zu objects, %zu moon-hidden, %zu disabled by scripts\n", g_frame, n, hidden, user_off);
-        if (getenv("WISPS_TRACE_RENDERERS")) {   // every live renderer: name, state, bounds
+        if (getenv("GLADE_TRACE_RENDERERS")) {   // every live renderer: name, state, bounds
             MAC(find_all, void *(*)(void *), "Object::FindObjectsOfType");
             MAC(get_go, void *(*)(void *), "Component::get_gameObject");
             MAC(go_layer, int (*)(void *), "GameObject::get_layer");
@@ -1446,7 +1446,7 @@ static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *
             MAC(r_bounds, void (*)(void *, float *), "Renderer::get_bounds_Injected");
             void *type = type_object("UnityEngine.CoreModule", "UnityEngine", "Renderer");
             MAC(find_incl, void *(*)(void *), "Resources::FindObjectsOfTypeAll");    // inactive ones too
-            const char *only = getenv("WISPS_TRACE_RENDERERS");                     // "1" or a,b,c names
+            const char *only = getenv("GLADE_TRACE_RENDERERS");                     // "1" or a,b,c names
             uint8_t *arr = type ? (strcmp(only, "1") ? find_incl(type) : find_all(type)) : NULL;
             size_t len = arr ? *(size_t *)(arr + 24) : 0;
             fprintf(stderr, "[trace %d] %zu live renderers\n", g_frame, len);
@@ -1537,7 +1537,7 @@ static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *
                 }
             }
         }
-        if (getenv("WISPS_TRACE_RENDERERS")) {   // every live MeshFilter: its mesh, vertex count, bounds
+        if (getenv("GLADE_TRACE_RENDERERS")) {   // every live MeshFilter: its mesh, vertex count, bounds
             MAC(find_all, void *(*)(void *), "Object::FindObjectsOfType");
             MAC(get_go, void *(*)(void *), "Component::get_gameObject");
             MAC(mf_mesh, void *(*)(void *), "MeshFilter::get_sharedMesh");
@@ -1582,7 +1582,7 @@ static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *
                         pos[0], pos[1], pos[2], tt ? obj_name(tt, tn, sizeof tn) : "screen");
             }
         }
-        if (getenv("WISPS_TRACE_PARTICLES")) {   // every live particle system: playback state
+        if (getenv("GLADE_TRACE_PARTICLES")) {   // every live particle system: playback state
             MAC(find_all, void *(*)(void *), "Object::FindObjectsOfType");
             MAC(get_go, void *(*)(void *), "Component::get_gameObject");
             MAC(ps_playing, u8 (*)(void *), "ParticleSystem::get_isPlaying");
@@ -1626,7 +1626,7 @@ static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *
     void *all = no_cull_for(*(void **)filter, ((const int32_t *)fsettings)[2]);   // FilterRenderersSettings.layerMask
     if (all) filter = &all;                    // FilterResults: a single native pointer
     void *band = NULL;
-    if (!all && slice_active && !getenv("WISPS_NO_SLICE_CULL") && slice_main.frame == g_frame && *(void **)filter == slice_main.main)
+    if (!all && slice_active && !getenv("GLADE_NO_SLICE_CULL") && slice_main.frame == g_frame && *(void **)filter == slice_main.main)
         band = slice_cull(slice_near, slice_far);
     if (band) filter = &band;
     real_draw_renderers(ctx, filter, draw, fsettings);
@@ -1647,23 +1647,23 @@ static WINAPI void cb_clear_rt(void *cb, int flags, float *color, float depth) {
     real_cb_clear_rt(cb, (flags & 6) != 0, (flags & 1) != 0, color, depth);
 }
 
-void wisps_fix_metal_format_caps(void);   // bridge.c
+void glade_fix_metal_format_caps(void);   // bridge.c
 static void (*real_rt_create)(void *);
 static WINAPI void ov_rt_create(void *rt) {
-    wisps_fix_metal_format_caps();             // once, now that the graphics device exists
+    glade_fix_metal_format_caps();             // once, now that the graphics device exists
     real_rt_create(rt);
 }
 #define TRACE_WRAP(n, real, fn) \
-    if ((getenv("WISPS_TRACE_FRAME") || getenv("WISPS_SKIP_PASS") || getenv("WISPS_SHOW_RT") || getenv("WISPS_DRAW_ALL") || getenv("WISPS_NO_SRP_BATCHER") || getenv("WISPS_OVERRIDE_SHADER") || getenv("WISPS_CB_SET_GLOBAL")) && !strcmp(name, n)) { real = mac_fn; return (void *)fn; }
+    if ((getenv("GLADE_TRACE_FRAME") || getenv("GLADE_SKIP_PASS") || getenv("GLADE_SHOW_RT") || getenv("GLADE_DRAW_ALL") || getenv("GLADE_NO_SRP_BATCHER") || getenv("GLADE_OVERRIDE_SHADER") || getenv("GLADE_CB_SET_GLOBAL")) && !strcmp(name, n)) { real = mac_fn; return (void *)fn; }
 static float (*real_get_dt)(void);
-static WINAPI float tr_get_dt(void) {         // debugging: WISPS_TRACE_DT logs Time.deltaTime as the game sees it
+static WINAPI float tr_get_dt(void) {         // debugging: GLADE_TRACE_DT logs Time.deltaTime as the game sees it
     static int n;
     float v = real_get_dt();
     if (++n % 600 == 0) fprintf(stderr, "[moon] Time.deltaTime call %d -> %g\n", n, v);
     return v;
 }
 static void (*real_mf_set_mesh)(void *, void *);
-static WINAPI void tr_mf_set_mesh(void *mf, void *mesh) {   // WISPS_TRACE_SETMESH: who assigns meshes
+static WINAPI void tr_mf_set_mesh(void *mf, void *mesh) {   // GLADE_TRACE_SETMESH: who assigns meshes
     extern uint8_t *pe_image_base_for_diag;
     MAC(get_go, void *(*)(void *), "Component::get_gameObject");
     char a1[96], a2[96];
@@ -1681,7 +1681,7 @@ static WINAPI void tr_mf_set_mesh2(void *mf, void *mesh) {
     real_mf_set_mesh2(mf, mesh);
 }
 static int (*real_pass_name_init)(void *);
-static WINAPI int tr_pass_name_init(void *name) {   // WISPS_TRACE_PASSNAMES: shader pass tag names and their ids
+static WINAPI int tr_pass_name_init(void *name) {   // GLADE_TRACE_PASSNAMES: shader pass tag names and their ids
     char a[128];
     int id = real_pass_name_init(name);
     utf16_to(name, a, sizeof a);
@@ -1735,12 +1735,12 @@ static WINAPI void *ov_get_resolutions(void) {
 
 void *moon_wrap_icall(const char *name, void *mac_fn) {
     if (!strcmp(name, "UnityEngine.Screen::get_resolutions")) { real_get_resolutions = mac_fn; return (void *)ov_get_resolutions; }
-    if (getenv("WISPS_TRACE_PASSNAMES") && !strcmp(name, "UnityEngine.Experimental.Rendering.ShaderPassName::Init")) {
+    if (getenv("GLADE_TRACE_PASSNAMES") && !strcmp(name, "UnityEngine.Experimental.Rendering.ShaderPassName::Init")) {
         real_pass_name_init = mac_fn; return (void *)tr_pass_name_init;
     }
-    if (getenv("WISPS_TRACE_SETMESH") && !strcmp(name, "UnityEngine.MeshFilter::set_sharedMesh")) { real_mf_set_mesh = mac_fn; return (void *)tr_mf_set_mesh; }
-    if (getenv("WISPS_TRACE_SETMESH") && !strcmp(name, "UnityEngine.MeshFilter::set_mesh")) { real_mf_set_mesh2 = mac_fn; return (void *)tr_mf_set_mesh2; }
-    if (getenv("WISPS_TRACE_DT") && !strcmp(name, "UnityEngine.Time::get_deltaTime")) { real_get_dt = mac_fn; return (void *)tr_get_dt; }
+    if (getenv("GLADE_TRACE_SETMESH") && !strcmp(name, "UnityEngine.MeshFilter::set_sharedMesh")) { real_mf_set_mesh = mac_fn; return (void *)tr_mf_set_mesh; }
+    if (getenv("GLADE_TRACE_SETMESH") && !strcmp(name, "UnityEngine.MeshFilter::set_mesh")) { real_mf_set_mesh2 = mac_fn; return (void *)tr_mf_set_mesh2; }
+    if (getenv("GLADE_TRACE_DT") && !strcmp(name, "UnityEngine.Time::get_deltaTime")) { real_get_dt = mac_fn; return (void *)tr_get_dt; }
     if (!strcmp(name, "UnityEngine.Rendering.CommandBuffer::SetGlobalVector_Injected")) {
         real_cb_set_gvec = mac_fn; return (void *)tr_cb_set_gvec;   // always: slice ranges (per-slice culling)
     }

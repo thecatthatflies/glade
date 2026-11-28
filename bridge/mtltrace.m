@@ -1,4 +1,4 @@
-// WISPS_MTL_TRACE=<frame>: log every Metal draw the player encodes during that frame, with the
+// GLADE_MTL_TRACE=<frame>: log every Metal draw the player encodes during that frame, with the
 // pipeline it uses (attachment formats, write masks, blending), the counts, the viewport and the
 // scissor rectangle. Works by swapping method implementations on the device and render encoder
 // classes the player actually gets, found by creating one of each at start-up.
@@ -11,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static volatile int tracing;          // set by wisps_mtl_trace_frame for one frame
+static volatile int tracing;          // set by glade_mtl_trace_frame for one frame
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 // pipeline state -> short description
@@ -65,7 +65,7 @@ static void *pipe_fn(void *state, int fragment) {
     return NULL;
 }
 
-// ---- shader sources: library -> source, function -> library (WISPS_MTL_SOURCES=<dir>) ----------
+// ---- shader sources: library -> source, function -> library (GLADE_MTL_SOURCES=<dir>) ----------
 static NSMutableDictionary *lib_source, *fn_library;
 static NSMutableArray *keep;          // keeps functions alive so their addresses stay unique
 typedef id (*new_lib_fn)(id, SEL, NSString *, MTLCompileOptions *, NSError **);
@@ -103,7 +103,7 @@ static NSString *source_of(void *fn) {
 static void save_sources(void *state) {
     static NSMutableSet *saved;
     if (!saved) saved = [NSMutableSet new];
-    const char *dir = getenv("WISPS_MTL_SOURCES");
+    const char *dir = getenv("GLADE_MTL_SOURCES");
     if (!dir) return;
     for (int f = 0; f < 2; f++) {
         void *fn = pipe_fn(state, f);
@@ -123,7 +123,7 @@ static void report_bad_pipeline(MTLRenderPipelineDescriptor *d) {
     if (!bad_attr_pending) return;
     bad_attr_pending = 0;
     NSString *src = source_of((__bridge void *)d.vertexFunction);
-    const char *dir = getenv("WISPS_MTL_SOURCES") ? getenv("WISPS_MTL_SOURCES") : "/tmp";
+    const char *dir = getenv("GLADE_MTL_SOURCES") ? getenv("GLADE_MTL_SOURCES") : "/tmp";
     NSString *path = [NSString stringWithFormat:@"%s/badattr_vert_%p.metal", dir, (__bridge void *)d.vertexFunction];
     if (src) [src writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:nil];
     fprintf(stderr, "[mtl] pipeline with a skipped vertex attribute: vertex source %s\n", src ? path.UTF8String : "unknown");
@@ -188,7 +188,7 @@ typedef void (*set_dss_fn)(id, SEL, id);
 typedef void (*set_cull_fn)(id, SEL, MTLCullMode);
 static set_dss_fn real_set_dss;
 static set_cull_fn real_set_cull;
-static id<MTLDepthStencilState> always_dss;     // WISPS_MTL_NO_DEPTHTEST: debugging, every depth test passes
+static id<MTLDepthStencilState> always_dss;     // GLADE_MTL_NO_DEPTHTEST: debugging, every depth test passes
 static void my_set_dss(id self, SEL sel, id d) {
     cur_dss = (__bridge void *)d;
     if (always_dss && d && !strstr(describe_dss((__bridge void *)d), "ztest 7")) d = always_dss;
@@ -250,7 +250,7 @@ typedef void (*set_tex_fn)(id, SEL, id, NSUInteger);
 typedef void (*set_texs_fn)(id, SEL, const id __unsafe_unretained *, NSRange);
 static set_tex_fn real_ftex;
 static set_texs_fn real_ftexs;
-static id<MTLTexture> neutral_rg16f;     // WISPS_MTL_NEUTRAL_1X1: debugging, 1x1 RG16Float textures read (0.5, 0.5)
+static id<MTLTexture> neutral_rg16f;     // GLADE_MTL_NEUTRAL_1X1: debugging, 1x1 RG16Float textures read (0.5, 0.5)
 static void my_ftex(id s, SEL c, id t, NSUInteger i) { if (i < 16) ftex[i] = t; real_ftex(s, c, t, i); }
 static void my_ftexs(id s, SEL c, const id __unsafe_unretained *t, NSRange r) {
     for (NSUInteger k = 0; k < r.length; k++) if (r.location + k < 16) ftex[r.location + k] = t[k];
@@ -281,7 +281,7 @@ static void dump_textures(void) {
 static void dump_slots(const char *stage, slot *sl) {
     for (int i = 0; i < 8; i++) {
         if (!sl[i].p) continue;
-        size_t lim = getenv("WISPS_MTL_FLOATS") ? (size_t)atoi(getenv("WISPS_MTL_FLOATS")) : 24;
+        size_t lim = getenv("GLADE_MTL_FLOATS") ? (size_t)atoi(getenv("GLADE_MTL_FLOATS")) : 24;
         size_t n = sl[i].len / 4 < lim ? sl[i].len / 4 : lim;
         fprintf(stderr, "[mtl]     %s buffer %d (%zu bytes):", stage, i, sl[i].len);
         for (size_t k = 0; k < n; k++) fprintf(stderr, " %g", ((const float *)sl[i].p)[k]);
@@ -307,9 +307,9 @@ static void log_draw(const char *kind, unsigned long count, unsigned long inst) 
     fprintf(stderr, "[mtl] %s %lu x%lu vp %.0f,%.0f %.0fx%.0f z %.2f..%.2f sc %s cull %lu %s | %s\n", kind, count, inst, cur_vp.originX,
             cur_vp.originY, cur_vp.width, cur_vp.height, cur_vp.znear, cur_vp.zfar, sc, (unsigned long)cur_cull, describe_dss(cur_dss),
             describe(cur_pipe));
-    if (getenv("WISPS_MTL_BUFFERS") && strstr(describe(cur_pipe), getenv("WISPS_MTL_BUFFERS")) &&
-        (int)count == (getenv("WISPS_MTL_COUNT") ? atoi(getenv("WISPS_MTL_COUNT")) : 6) &&
-        (!getenv("WISPS_MTL_WIDTH") || (int)cur_vp.width == atoi(getenv("WISPS_MTL_WIDTH")))) {
+    if (getenv("GLADE_MTL_BUFFERS") && strstr(describe(cur_pipe), getenv("GLADE_MTL_BUFFERS")) &&
+        (int)count == (getenv("GLADE_MTL_COUNT") ? atoi(getenv("GLADE_MTL_COUNT")) : 6) &&
+        (!getenv("GLADE_MTL_WIDTH") || (int)cur_vp.width == atoi(getenv("GLADE_MTL_WIDTH")))) {
         dump_slots("vertex", vslots);
         dump_slots("fragment", fslots);
         dump_textures();
@@ -387,10 +387,10 @@ static void swap(Class k, SEL sel, IMP mine, void **real) {
     *real = (void *)method_setImplementation(m, mine);
 }
 
-void wisps_mtl_trace_frame(int on) { tracing = on; }
+void glade_mtl_trace_frame(int on) { tracing = on; }
 
 __attribute__((constructor)) static void install(void) {
-    if (!getenv("WISPS_MTL_TRACE")) return;
+    if (!getenv("GLADE_MTL_TRACE")) return;
     @autoreleasepool {
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) return;
@@ -437,13 +437,13 @@ __attribute__((constructor)) static void install(void) {
              (void **)&real_idx6);
         swap(ek, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:),
              (IMP)my_idx8, (void **)&real_idx8);
-        if (getenv("WISPS_MTL_NO_DEPTHTEST")) {
+        if (getenv("GLADE_MTL_NO_DEPTHTEST")) {
             MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
             dd.depthCompareFunction = MTLCompareFunctionAlways;
             dd.depthWriteEnabled = NO;
             always_dss = [dev newDepthStencilStateWithDescriptor:dd];
         }
-        if (getenv("WISPS_MTL_NEUTRAL_1X1")) {
+        if (getenv("GLADE_MTL_NEUTRAL_1X1")) {
             MTLTextureDescriptor *nd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Float width:1 height:1
                                                                                       mipmapped:NO];
             neutral_rg16f = [dev newTextureWithDescriptor:nd];

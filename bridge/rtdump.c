@@ -1,6 +1,6 @@
-// WISPS_DUMP_RT: save render textures as PNG files, to see what each rendering stage produced.
+// GLADE_DUMP_RT: save render textures as PNG files, to see what each rendering stage produced.
 //
-//   WISPS_DUMP_RT="<dir>@<frame>[,<frame>...]"   WISPS_DUMP_RT_NAMES="<substring>[,...]" (optional)
+//   GLADE_DUMP_RT="<dir>@<frame>[,<frame>...]"   GLADE_DUMP_RT_NAMES="<substring>[,...]" (optional)
 //
 // At each listed frame, every live RenderTexture (or those whose name contains one of the
 // substrings) is read back with RenderTexture.active + Texture2D.ReadPixels and written as two
@@ -80,7 +80,7 @@ static Il2CppClass *core_class(const char *name) {
 }
 
 static bool wanted(const char *name) {
-    const char *only = getenv("WISPS_DUMP_RT_NAMES");
+    const char *only = getenv("GLADE_DUMP_RT_NAMES");
     if (!only) return true;
     char list[1024]; snprintf(list, sizeof list, "%s", only);
     char *save = NULL;
@@ -149,12 +149,12 @@ static void dump_all(const char *dir, int frame) {
     fprintf(stderr, "[rtdump] frame %d: %d render textures saved to %s\n", frame, n, dir);
 }
 
-void wisps_rtdump_tick(int frame) {
+void glade_rtdump_tick(int frame) {
     static int parsed, frames[64], nframes;
     static char dir[1024];
     if (!parsed) {
         parsed = 1;
-        const char *env = getenv("WISPS_DUMP_RT");
+        const char *env = getenv("GLADE_DUMP_RT");
         const char *sep = env ? strrchr(env, '@') : NULL;
         if (sep && (size_t)(sep - env) < sizeof dir) {
             memcpy(dir, env, sep - env);

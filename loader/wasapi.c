@@ -7,7 +7,7 @@
 // (one default render device), the device (property store with a name and format), IAudioClient,
 // IAudioRenderClient and IAudioClock. The client writes into a ring buffer; a CoreAudio output
 // unit plays from it and signals the client's event whenever it consumed a period.
-// WISPS_MUTE keeps the clock but outputs silence (automated runs).
+// GLADE_MUTE keeps the clock but outputs silence (automated runs).
 #include <AudioToolbox/AudioToolbox.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -46,7 +46,7 @@ static const GUID KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = {0x00000003, 0x0000, 0x0010,
 static const GUID PKEY_Device_FriendlyName = {0xA45C254E, 0xDF1C, 0x4EFD, {0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0}};
 static const GUID PKEY_AudioEngine_DeviceFormat = {0xF19F064D, 0x082C, 0x4E27, {0xBC, 0x73, 0x68, 0x82, 0xA1, 0xBB, 0x8E, 0x4C}};
 
-static int tracing(void) { static int t = -1; if (t < 0) t = getenv("WISPS_TRACE_AUDIO") != NULL; return t; }
+static int tracing(void) { static int t = -1; if (t < 0) t = getenv("GLADE_TRACE_AUDIO") != NULL; return t; }
 #include "pe.h"
 const pe_image *plugins_module_for(uint64_t addr);   // plugins.c
 static uint64_t caller_va(void *ra) {                 // a return address as the DLL's own address
@@ -226,7 +226,7 @@ static WINAPI HRESULT ac_init(com *s, int share, DWORD flags, int64_t duration, 
     st.frames = frames;
     st.ring = calloc((size_t)frames * st.channels, sizeof(float));
     st.staging = calloc((size_t)frames * st.channels, sizeof(float));
-    st.mute = getenv("WISPS_MUTE") != NULL;
+    st.mute = getenv("GLADE_MUTE") != NULL;
     st.initialized = 1;
     return start_output() ? (HRESULT)0x88890004 : S_OK;   // AUDCLNT_E_DEVICE_INVALIDATED
 }
@@ -294,7 +294,7 @@ static WINAPI HRESULT rc_release(com *s, uint32_t n, DWORD flags) {
         for (uint32_t c = 0; c < st.channels; c++) dst[c] = (flags & 2) ? 0 : st.staging[i * st.channels + c];   // BUFFERFLAGS_SILENT
     }
     atomic_store(&st.written, w + n);
-    if (getenv("WISPS_AUDIO_LEVELS")) {          // peak level of what the client renders, about once a second
+    if (getenv("GLADE_AUDIO_LEVELS")) {          // peak level of what the client renders, about once a second
         static float peak; static uint64_t since;
         for (uint32_t i = 0; i < n * st.channels && !(flags & 2); i++) {
             float v = st.staging[i] < 0 ? -st.staging[i] : st.staging[i];
@@ -316,8 +316,8 @@ static void *ck_vtbl[] = {ck_qi, add_ref, release, ck_freq, ck_pos, ck_chars};
 
 // CoCreateInstance(CLSID_MMDeviceEnumerator): our enumerator, else not handled here (returns 0).
 int wasapi_create(const void *clsid, const void *iid, void **out) {
-    if (getenv("WISPS_TRACE_PLUGINS")) { log_guid("CoCreateInstance clsid", clsid); log_guid("  iid", iid); }
-    if (getenv("WISPS_NO_AUDIO") || !guid_eq(clsid, &CLSID_MMDeviceEnumerator)) return 0;
+    if (getenv("GLADE_TRACE_PLUGINS")) { log_guid("CoCreateInstance clsid", clsid); log_guid("  iid", iid); }
+    if (getenv("GLADE_NO_AUDIO") || !guid_eq(clsid, &CLSID_MMDeviceEnumerator)) return 0;
     static int setup;
     if (!setup) {
         setup = 1;

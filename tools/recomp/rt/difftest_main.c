@@ -248,13 +248,13 @@ int main(int argc, char **argv) {
 #else
 // In the game, as a mod: at frame DIFFTEST_FRAME, fork the game and test in the copy, where the
 // IL2CPP runtime is set up. Results go to DIFFTEST_OUT; the game quits when the tests are done.
-#include "wisps_mod.h"
+#include "glade_mod.h"
 extern const uint64_t image_base;            // generated with the lifted code
 static void (*say)(const char *, ...);
 
-int wisps_mod_init(const wisps_mod_api *api) { say = api->log; return 0; }
+int glade_mod_init(const glade_mod_api *api) { say = api->log; return 0; }
 
-void wisps_mod_frame(int frame) {
+void glade_mod_frame(int frame) {
     const char *at = getenv("DIFFTEST_FRAME");
     if (!at || frame != atoi(at)) return;
     const char *out = getenv("DIFFTEST_OUT");

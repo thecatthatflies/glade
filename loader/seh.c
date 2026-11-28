@@ -213,7 +213,7 @@ static int unwind_native(CONTEXT64 *c) {
     }
     Dl_info di;
     if (!dladdr((void *)c->Rip, &di)) {
-        if (getenv("WISPS_EXC_TRACE")) fprintf(stderr, "[exc] native unwind: %#llx is in no loaded image\n", (unsigned long long)c->Rip);
+        if (getenv("GLADE_EXC_TRACE")) fprintf(stderr, "[exc] native unwind: %#llx is in no loaded image\n", (unsigned long long)c->Rip);
         return -1;
     }
     unw_context_t uc;
@@ -228,7 +228,7 @@ static int unwind_native(CONTEXT64 *c) {
     unw_set_reg(&cur, UNW_REG_IP, (unw_word_t)c->Rip);          // last: selects the unwind info
     int st = unw_step(&cur);
     if (st <= 0) {
-        if (getenv("WISPS_EXC_TRACE")) fprintf(stderr, "[exc] native unwind: unw_step=%d at %s+%#llx (%s)\n", st,
+        if (getenv("GLADE_EXC_TRACE")) fprintf(stderr, "[exc] native unwind: unw_step=%d at %s+%#llx (%s)\n", st,
                                                di.dli_fname, (unsigned long long)(c->Rip - (uint64_t)di.dli_fbase), di.dli_sname ? di.dli_sname : "?");
         return -1;
     }
@@ -242,10 +242,10 @@ static int unwind_native(CONTEXT64 *c) {
 // Code recompiled from the DLL (tools/recomp) calls original code through a thunk, so the return
 // address in such a frame is the thunk's. A recompiled-code runtime sets this to map it back to
 // the original return address (0: not one of its frames); the frame layout is the original's.
-__attribute__((visibility("default"))) uint64_t (*wisps_seh_return_fixup)(uint64_t rip, uint64_t rsp);
+__attribute__((visibility("default"))) uint64_t (*glade_seh_return_fixup)(uint64_t rip, uint64_t rsp);
 static void fix_return(CONTEXT64 *c) {
     uint64_t r;
-    if (wisps_seh_return_fixup && (r = wisps_seh_return_fixup(c->Rip, c->Rsp))) c->Rip = r;
+    if (glade_seh_return_fixup && (r = glade_seh_return_fixup(c->Rip, c->Rsp))) c->Rip = r;
 }
 
 // Unwind the frame described by d->ContextRecord into *out, filling the dispatcher context.
@@ -327,7 +327,7 @@ static void report_unhandled(const EXCREC *rec, const CONTEXT64 *ctx) {
     fflush(stderr);
 }
 
-static int getenv_flag_trace(void) { static int v = -1; if (v < 0) v = getenv("WISPS_EXC_TRACE") != NULL; return v; }
+static int getenv_flag_trace(void) { static int v = -1; if (v < 0) v = getenv("GLADE_EXC_TRACE") != NULL; return v; }
 
 // ---- dispatch (phase 1) -------------------------------------------------------------------
 __attribute__((noreturn)) static void restore(CONTEXT64 *ctx, EXCREC *rec) {

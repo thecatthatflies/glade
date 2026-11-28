@@ -129,7 +129,7 @@ WINAPI DWORD s_GetEnvironmentVariableW(const WCHAR *name, WCHAR *buf, DWORD n) {
     char k[512]; w_to_utf8(name, k, sizeof k);
     const char *v = getenv(k);
     // Windows' per-user folders, which the game builds its save and settings paths from:
-    // all under ~/Library/Application Support/Ori WotW (see app_dir).
+    // all under ~/Library/Application Support/Glade (see app_dir).
     static const char *const folders[][2] = {{"LOCALAPPDATA", "AppData/Local"}, {"APPDATA", "AppData/Roaming"},
                                              {"USERPROFILE", "User"}};
     for (size_t i = 0; !v && i < sizeof folders / sizeof folders[0]; i++)
@@ -233,10 +233,25 @@ WINAPI BOOL s_CryptReleaseContext(uintptr_t prov, DWORD f) { (void)prov; (void)f
 
 // ---- shell folders --------------------------------------------------------------------
 // Everything a Windows game would put in Documents / AppData goes under
-// ~/Library/Application Support/Ori WotW/<folder>.
-static void app_dir(const char *sub, char *out, size_t cap) {
+// ~/Library/Application Support/Glade/<folder>.
+//
+// Before the project was called Glade that folder was "Ori WotW": the first time, move it
+// (saves, settings, mods, the installer's work folder). A rename on the same volume, and only
+// when there is no Glade folder yet.
+__attribute__((visibility("default"))) const char *glade_settings_dir(void) {
+    static char dir[PATH_MAX];
+    if (dir[0]) return dir;
     const char *home = getenv("HOME");
-    snprintf(out, cap, "%s/Library/Application Support/Ori WotW/%s", home ? home : "/tmp", sub);
+    char old[PATH_MAX];
+    snprintf(dir, sizeof dir, "%s/Library/Application Support/Glade", home ? home : "/tmp");
+    snprintf(old, sizeof old, "%s/Library/Application Support/Ori WotW", home ? home : "/tmp");
+    struct stat st;
+    if (stat(dir, &st) != 0 && stat(old, &st) == 0 && rename(old, dir) == 0)
+        fprintf(stderr, "[glade] moved %s to %s\n", old, dir);
+    return dir;
+}
+static void app_dir(const char *sub, char *out, size_t cap) {
+    snprintf(out, cap, "%s/%s", glade_settings_dir(), sub);
     char cmd[PATH_MAX]; snprintf(cmd, sizeof cmd, "%s", out);
     for (char *p = cmd + 1; *p; p++) if (*p == '/') { *p = 0; mkdir(cmd, 0755); *p = '/'; }
     mkdir(cmd, 0755);

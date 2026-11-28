@@ -83,7 +83,7 @@ def main():
         res = os.path.join(out, "results.txt")
         # One malloc magazine and no nano zone: otherwise where an allocation lands depends on the
         # CPU core the forked copy happens to run on, and the two sides of a trial disagree.
-        env = dict(os.environ, WISPS_MODS_DIR=mods, DIFFTEST_FRAME=str(a.in_game),
+        env = dict(os.environ, GLADE_MODS_DIR=mods, DIFFTEST_FRAME=str(a.in_game),
                    DIFFTEST_TRIALS=str(a.trials), DIFFTEST_OUT=res, MallocMaxMagazines="1", MallocNanoZone="0")
         player = os.path.join(ROOT, "build/WotW.app/Contents/MacOS/UnityPlayer")
         subprocess.run([player, "-screen-fullscreen", "0", "-screen-width", "640", "-screen-height", "360",

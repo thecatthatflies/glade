@@ -16,8 +16,8 @@ KEYS = "9000:36,9700:36,10400:36,11100:36,11800:36,16000:123:900"
 
 
 def crashes(lo, hi, skip, seconds):
-    env = dict(os.environ, WISPS_MODS_DIR=os.path.join(OUT, "mods"), PATCH_RANGE=f"{lo}:{hi}", PATCH_SKIP=skip,
-               WISPS_PRESS_KEY=KEYS)
+    env = dict(os.environ, GLADE_MODS_DIR=os.path.join(OUT, "mods"), PATCH_RANGE=f"{lo}:{hi}", PATCH_SKIP=skip,
+               GLADE_PRESS_KEY=KEYS)
     log = os.path.join(OUT, f"bisect_{lo}_{hi}.log")
     with open(log, "w") as f:
         try:

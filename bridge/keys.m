@@ -1,4 +1,4 @@
-// WISPS_PRESS_KEY="<frame>:<mac key code>[:<frames held>][,...]": debugging, press and release a
+// GLADE_PRESS_KEY="<frame>:<mac key code>[:<frames held>][,...]": debugging, press and release a
 // key at those frames (held 6 frames unless given) by posting key events into the player's own AppKit event queue, so input
 // can be tested without the window having focus or anything touching the user's keyboard.
 // Key codes are macOS virtual key codes (36 Return, 49 Space, 53 Escape, 123-126 arrows).
@@ -16,8 +16,8 @@ static void post(unsigned short code, BOOL down) {
     [NSApp postEvent:e atStart:NO];
 }
 
-void wisps_keys_tick(int frame) {
-    const char *spec = getenv("WISPS_PRESS_KEY");
+void glade_keys_tick(int frame) {
+    const char *spec = getenv("GLADE_PRESS_KEY");
     if (!spec) return;
     for (const char *q = spec; q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL) {
         int f = atoi(q);

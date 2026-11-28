@@ -24,7 +24,7 @@ repository; `game-files/` (ignored by git) may hold copies of `GameAssembly.dll`
 - [PLAN.md](../PLAN.md): build facts, probe results, the roadmap (toward a static arm64
   recompilation and a DMG installer) and a dated progress log.
 
-The analysis tools (`tools/fieldorder.py`, `tools/windis.py`, `loader/wisps-loader`) look for
+The analysis tools (`tools/fieldorder.py`, `tools/windis.py`, `loader/glade-loader`) look for
 copies of the game's `GameAssembly.dll` and `UnityPlayer.dll` in `game-files/`, which git
 ignores.
 
@@ -280,7 +280,7 @@ Next steps (milestone 2):
 
 ### 🎉 First boot (2026-11-27): Wisps' IL2CPP runtime runs on macOS
 
-`loader/build.sh && loader/wisps-loader game-files/GameAssembly.dll --dllmain --init <il2cpp_data as Z:\ path>`
+`loader/build.sh && loader/glade-loader game-files/GameAssembly.dll --dllmain --init <il2cpp_data as Z:\ path>`
 
 - **`DllMain returned 1`**: the MSVC C runtime inside GameAssembly initialized under Rosetta.
 - **`il2cpp_init returned 1`**: the runtime loaded the 20.9 MB metadata through our file shims
@@ -341,7 +341,7 @@ builtin classes are serialized differently from stock 2018.4. All are converted 
 | ParticleSystem | a disabled TrailModule / CustomDataModule is written as just its `enabled` flag | write default bodies (93,056 systems) |
 
 Tools that found these: `tools/fieldorder.py` (Mac vs Windows field names), `tools/windis.py`
-(annotated disassembly of either player), and the in-process hook (`WISPS_HOOK=7bbd27` on the
+(annotated disassembly of either player), and the in-process hook (`GLADE_HOOK=7bbd27` on the
 nondevelopment player = `CachedReader` out-of-bounds; `5559d0` = allocator size overflow), then
 `atos -arch x86_64 -o <dSYM> -l 0 <offsets>`.
 
@@ -352,7 +352,7 @@ shims for Moon's API (next) need to bring these back, or layering/culling may lo
 **Exceptions:** IL2CPP managed exceptions are MSVC C++ throws. `loader/seh.c` implements x64
 SEH on the DLL's `.pdata`, and steps through native Mac frames (Unity icalls that raise
 managed exceptions) with libunwind, or by hand for our icall thunks (whose xmm6-15 saves
-libunwind can't express). `WISPS_EXC_TRACE=1` logs every raise.
+libunwind can't express). `GLADE_EXC_TRACE=1` logs every raise.
 
 **Next: Moon's extra scripting API.** The game calls **215 engine icalls that only exist in
 Moon's Unity** (list: `build/missing_icalls.txt`, regenerate by diffing GameAssembly's icall
@@ -388,8 +388,8 @@ particles need Metal compute kernels (`Kernel 'Step1EmitNewParticles' not found`
   memory (pattern-matched, works for both player variants): the field check `cmpl $1 -> $4` in
   EmitSerializationCommandsForField so GENERICINST (0x15) gets through, and the stock "only
   ExposedReference<T>" name match is replaced by a call to `moon_generic_ok()`
-  (CanTransferTypeAsNestedObject && has [SerializableGeneric]). `WISPS_NO_GENERIC_FIELDS` /
-  `WISPS_NO_GENERIC_ELEMS` turn either off; `WISPS_TRACE_GENERICS=1` logs each decision.
+  (CanTransferTypeAsNestedObject && has [SerializableGeneric]). `GLADE_NO_GENERIC_FIELDS` /
+  `GLADE_NO_GENERIC_ELEMS` turn either off; `GLADE_TRACE_GENERICS=1` logs each decision.
 - **Fixed (2026-11-28): SeinCharacter over-read.** The old patch let every [Serializable] generic
   through, so the Mac player expected SeinAbilities' 57 + SeinSpells' 10
   `CharacterStateWrapper<T>` fields (16 bytes each: bool + align + PPtr) that Moon never wrote,
@@ -417,10 +417,10 @@ particles need Metal compute kernels (`Kernel 'Step1EmitNewParticles' not found`
 - **Logging gotcha:** with `-logFile <path>`, the player swallows our stderr after startup (and
   the file may keep a previous run's contents). Run with `-logFile -` so Unity's log and the
   bridge's output land in one stream.
-- Diagnostics added: `WISPS_HOOK_DUMP=1` prints the hooked code's callee-saved registers (via an
+- Diagnostics added: `GLADE_HOOK_DUMP=1` prints the hooked code's callee-saved registers (via an
   asm entry stub) and 12 qwords behind each; hook `7bbe31` (nondevelopment) = read outside the
   current object: r15 = CachedReader, whose +0x30/+0x38 are the object's file range.
-  `WISPS_HOOK_QUEUE=1` (nondevelopment only) also prints the serialization command queue of the
+  `GLADE_HOOK_QUEUE=1` (nondevelopment only) also prints the serialization command queue of the
   script object being read (field name, type, transfer function) and marks the commands running
   when the hook hit. That is how the SeinCharacter bug was found.
 - 4 objects use Moon-only native classes the Mac player can't create (class IDs 705716577,

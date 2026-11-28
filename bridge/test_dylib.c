@@ -1,6 +1,6 @@
 // Load GameAssembly.dylib like the Mac player does (dlopen + dlsym, SysV calls) and boot IL2CPP.
 // build: clang -arch x86_64 bridge/test_dylib.c -o bridge/test_dylib
-// run:   WISPS_GAMEASSEMBLY_DLL=game-files/GameAssembly.dll bridge/test_dylib bridge/GameAssembly.dylib <il2cpp_data dir>
+// run:   GLADE_GAMEASSEMBLY_DLL=game-files/GameAssembly.dll bridge/test_dylib bridge/GameAssembly.dylib <il2cpp_data dir>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>

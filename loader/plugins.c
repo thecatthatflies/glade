@@ -40,15 +40,15 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 extern const pe_shim win32_shims[];
 
 static int wants_real(const char *file) {
-    if (getenv("WISPS_NO_REAL_PLUGINS")) return 0;
+    if (getenv("GLADE_NO_REAL_PLUGINS")) return 0;
     return !strncasecmp(file, "Ak", 2);     // Wwise and its effect plug-ins
 }
 
-// <app>/Contents/MacOS/UnityPlayer -> <app>/Contents/Resources/Data/Plugins (WISPS_PLUGIN_DIR wins).
+// <app>/Contents/MacOS/UnityPlayer -> <app>/Contents/Resources/Data/Plugins (GLADE_PLUGIN_DIR wins).
 static const char *plugin_dir(void) {
     static char dir[PATH_MAX];
     if (dir[0]) return dir;
-    const char *env = getenv("WISPS_PLUGIN_DIR");
+    const char *env = getenv("GLADE_PLUGIN_DIR");
     if (env) { snprintf(dir, sizeof dir, "%s", env); return dir; }
     char exe[PATH_MAX]; uint32_t n = sizeof exe;
     if (_NSGetExecutablePath(exe, &n)) return dir;
@@ -66,7 +66,7 @@ static void to_windows_path(const char *posix, char *a, size_t na, WCHAR *w, siz
     w[i] = 0;
 }
 
-// WISPS_TRACE_WWISE: log when Wwise instantiates its system sink plug-in. The two registrations
+// GLADE_TRACE_WWISE: log when Wwise instantiates its system sink plug-in. The two registrations
 // (plug-in ids 0xAE and 0xB0) in Wwise 2019.1.7's AkSoundEngine.dll hold the factory pointer at
 // these RVAs; the pointer is swapped for a logging wrapper if it holds the expected factory.
 typedef void *(WINAPI *factory_fn)(void *);
@@ -114,7 +114,7 @@ void *plugins_load(const char *file) {
         return NULL;
     }
     snprintf(m->name, sizeof m->name, "%s", base);
-    if (getenv("WISPS_TRACE_PLUGINS")) {
+    if (getenv("GLADE_TRACE_PLUGINS")) {
         fprintf(stderr, "[plugins] %s mapped at %p size %#zx (preferred %#llx)\n", base, (void *)m->img.base, m->img.size,
                 (unsigned long long)m->img.preferred);
         if (m->img.tls_rva) {
@@ -129,7 +129,7 @@ void *plugins_load(const char *file) {
     plugins[nplugins++] = m;     // visible to the module lookups before any of its code runs
     pthread_mutex_unlock(&lock);
 
-    if (getenv("WISPS_TRACE_WWISE") && !strcasecmp(base, "AkSoundEngine.dll")) wwise_trace_sink_factory(&m->img);
+    if (getenv("GLADE_TRACE_WWISE") && !strcasecmp(base, "AkSoundEngine.dll")) wwise_trace_sink_factory(&m->img);
     int gs = teb_add_module(&m->img);
     fprintf(stderr, "[plugins] %s loaded at %p (%d unresolved imports, %d gs loads patched)\n", base,
             (void *)m->img.base, m->img.unresolved, gs);
@@ -177,11 +177,11 @@ static WINAPI void set_shareset(void *settings, uint32_t id) {
     // Wisps' Init.bnk has three audio devices: 0x1142D44C (Windows Sonic, MSSpatial.dll),
     // 0x8A218EF8 (sink 0xB5) and 0xE611314A (the system sink 0xAE, WASAPI). With 0 Wwise took the
     // bank's default, the Windows Sonic one, and silently created no output at all.
-    uint32_t want = getenv("WISPS_WWISE_SHARESET") ? (uint32_t)strtoul(getenv("WISPS_WWISE_SHARESET"), NULL, 0) : 0xE611314Au;
-    if (getenv("WISPS_TRACE_PLUGINS")) fprintf(stderr, "[plugins] Wwise audioDeviceShareset %#x -> %#x\n", id, want);
+    uint32_t want = getenv("GLADE_WWISE_SHARESET") ? (uint32_t)strtoul(getenv("GLADE_WWISE_SHARESET"), NULL, 0) : 0xE611314Au;
+    if (getenv("GLADE_TRACE_PLUGINS")) fprintf(stderr, "[plugins] Wwise audioDeviceShareset %#x -> %#x\n", id, want);
     real_set_shareset(settings, want);
 }
-// WISPS_TRACE_WWISE: Wwise's own error messages (the game's logger only reports some of them).
+// GLADE_TRACE_WWISE: Wwise's own error messages (the game's logger only reports some of them).
 typedef void (WINAPI *logger_fn)(const char *);
 typedef void (WINAPI *set_logger_fn)(logger_fn);
 static logger_fn game_logger;
@@ -199,7 +199,7 @@ static WINAPI void wwise_log(const char *msg) {
     if (game_logger) game_logger(msg);
 }
 static WINAPI void set_logger(logger_fn f) { game_logger = f; real_set_logger(f ? wwise_log : NULL); }
-// Diagnostics (WISPS_TRACE_PLUGINS): the output API the game asks for and what Init returns.
+// Diagnostics (GLADE_TRACE_PLUGINS): the output API the game asks for and what Init returns.
 typedef void (WINAPI *set_api_fn)(void *, int);
 typedef int (WINAPI *init_fn)(void *);
 static set_api_fn real_set_api;
@@ -219,9 +219,9 @@ static void dump_wwise_plugin_list(void) {
     fprintf(stderr, "[plugins] %d plug-in registrations\n", n);
 }
 static WINAPI int wwise_init(void *settings) {
-    if (getenv("WISPS_TRACE_PLUGINS")) dump_wwise_plugin_list();
+    if (getenv("GLADE_TRACE_PLUGINS")) dump_wwise_plugin_list();
     int r = real_init(settings);
-    if (getenv("WISPS_TRACE_PLUGINS")) fprintf(stderr, "[plugins] Wwise Init -> %d\n", r);
+    if (getenv("GLADE_TRACE_PLUGINS")) fprintf(stderr, "[plugins] Wwise Init -> %d\n", r);
     return r;
 }
 
@@ -229,15 +229,15 @@ void *plugins_export(void *mod, const char *name, int *is_plugin) {
     plugin_module *m = by_base(mod);
     *is_plugin = m != NULL;
     void *fn = m ? pe_export(&m->img, name) : NULL;
-    if (m && getenv("WISPS_TRACE_PLUGIN_EXPORTS")) fprintf(stderr, "[plugins] %s!%s%s\n", m->name, name, fn ? "" : " (missing)");
+    if (m && getenv("GLADE_TRACE_PLUGIN_EXPORTS")) fprintf(stderr, "[plugins] %s!%s%s\n", m->name, name, fn ? "" : " (missing)");
     if (!fn) return fn;
     if (!strcmp(name, "CSharp_SetBasePath")) { real_set_base_path = fn; return (void *)set_base_path; }
     if (!strcmp(name, "CSharp_AddBasePath")) { real_add_base_path = fn; return (void *)add_base_path; }
     if (!strcmp(name, "CSharp_SetDecodedBankPath")) { real_set_decoded_bank_path = fn; return (void *)set_decoded_bank_path; }
-    if (getenv("WISPS_TRACE_WWISE") && !strcmp(name, "CSharp_SetErrorLogger__SWIG_0")) { real_set_logger = fn; return (void *)set_logger; }
+    if (getenv("GLADE_TRACE_WWISE") && !strcmp(name, "CSharp_SetErrorLogger__SWIG_0")) { real_set_logger = fn; return (void *)set_logger; }
     if (!strcmp(name, "CSharp_AkOutputSettings_audioDeviceShareset_set")) { real_set_shareset = fn; return (void *)set_shareset; }
-    if (getenv("WISPS_TRACE_PLUGINS") && !strcmp(name, "CSharp_AkPlatformInitSettings_eAudioAPI_set")) { real_set_api = fn; return (void *)set_api; }
-    if (getenv("WISPS_TRACE_PLUGINS") && !strcmp(name, "CSharp_Init")) { real_init = fn; return (void *)wwise_init; }
+    if (getenv("GLADE_TRACE_PLUGINS") && !strcmp(name, "CSharp_AkPlatformInitSettings_eAudioAPI_set")) { real_set_api = fn; return (void *)set_api; }
+    if (getenv("GLADE_TRACE_PLUGINS") && !strcmp(name, "CSharp_Init")) { real_init = fn; return (void *)wwise_init; }
     return fn;
 }
 
@@ -281,7 +281,7 @@ WINAPI int32_t s_PropVariantClear(void *pv) { if (pv) memset(pv, 0, 24); return 
 int wasapi_create(const void *clsid, const void *iid, void **out);   // wasapi.c
 WINAPI int32_t s_CoCreateInstance(const void *clsid, void *outer, DWORD ctx, const void *iid, void **out) {
     (void)outer; (void)ctx;
-    if (getenv("WISPS_TRACE_PLUGINS")) {
+    if (getenv("GLADE_TRACE_PLUGINS")) {
         const uint32_t *g = clsid;
         fprintf(stderr, "[plugins] CoCreateInstance {%08X-...} %08X%08X%08X\n", g[0], g[1], g[2], g[3]);
     }
@@ -301,10 +301,10 @@ WINAPI void *s_InterlockedFlushSList(void *head) {      // SLIST_HEADER: first q
     return (void *)__atomic_exchange_n((uintptr_t *)head, 0, __ATOMIC_SEQ_CST);
 }
 
-// WISPS_TRACE_WWISE: a few of Wwise 2019.1.7's internal flags, every 600 frames (called from the
+// GLADE_TRACE_WWISE: a few of Wwise 2019.1.7's internal flags, every 600 frames (called from the
 // bridge's per-frame hook): suspended (0x27DED6), its neighbour (0x27DED5), render-anyway (0x273620).
 void plugins_wwise_debug(int frame) {
-    if (frame % 600 || !getenv("WISPS_TRACE_WWISE")) return;
+    if (frame % 600 || !getenv("GLADE_TRACE_WWISE")) return;
     uint8_t *b = plugins_handle_by_name("AkSoundEngine.dll");
     if (!b) return;
     fprintf(stderr, "[wwise] frame %d: flags ded5=%u ded6=%u 3620=%u\n", frame, b[0x27ded5], b[0x27ded6], b[0x273620]);

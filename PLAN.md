@@ -139,7 +139,7 @@ Unity's tables and the SHEX declarations, HLSLcc, checked with the Metal compile
 game's 16 kernels, including the tiled light culling and the GPU mesh trails (ImageComparison, a
 QA tool, needs an append counter HLSLcc's Metal backend doesn't declare). Unity's built-in shaders
 in `Resources/unity_builtin_extra` get Metal programs too (286 / 286). R32_UInt render textures
-are allowed on Metal. `WISPS_SCREENSHOT=<png>@<frame>` saves a frame from inside the game.
+are allowed on Metal. `GLADE_SCREENSHOT=<png>@<frame>` saves a frame from inside the game.
 
 Moon's render pipeline now runs, and stops at culling: Moon changed `CullResults` (two fields,
 `visibleRendererCategories` and `onRendererCategoriesReady`, before `visibleRenderers`) and
@@ -167,7 +167,7 @@ back render targets) to see whether the white comes from a full-screen overlay o
 post-process.
 
 ### 2026-11-28: where the white comes from
-A trace of one frame (`WISPS_TRACE_FRAME`) shows Moon's pipeline in full: per depth slice an
+A trace of one frame (`GLADE_TRACE_FRAME`) shows Moon's pipeline in full: per depth slice an
 EarlyZ pass and `DrawRenderers` into `[Moon] sliceAlphaMaskRT0..6` (ARGB32) with
 `[Moon] sliceDepthRT`; `Uber/ComposeSliceFullPS` composes the slices into `[Moon] scene RT2`
 (RGB111110Float); bloom; `Hidden/Uber Sein Post Processing`; UI; `Hidden/BlitCopyTriFinal` to the
@@ -210,7 +210,7 @@ the title screen waiting on Xbox saves / sign-in (`TitleScreenManager.WaitingFor
 current screen, timeline times) through the IL2CPP API.
 
 ### 2026-11-28: the intro plays
-`WISPS_WATCH` prints managed state while the game runs. It showed the intro's action sequence
+`GLADE_WATCH` prints managed state while the game runs. It showed the intro's action sequence
 parked on a 0.5 s `WaitAction` whose remaining time never dropped, although Time.deltaTime was
 fine: Moon's `UpdateManager` only updates behaviours whose `moonReady` is set, and our emulation
 started every object as not ready. With objects ready by default the intro sequence runs, the
@@ -233,8 +233,8 @@ Metal assertion (`vertex attribute index (18446744073709551615) must be < 31`) a
 title-screen scenes loaded; that is a vertex layout with an unmapped attribute.
 
 ### 2026-11-28: the draws happen; the uber shaders draw nothing
-`WISPS_DUMP_RT` reads render textures back to PNG. All seven slice colour targets are empty during
-the Xbox logo. With `WISPS_OVERRIDE_SHADER=Hidden/Internal-Colored` the same `DrawRenderers`
+`GLADE_DUMP_RT` reads render textures back to PNG. All seven slice colour targets are empty during
+the Xbox logo. With `GLADE_OVERRIDE_SHADER=Hidden/Internal-Colored` the same `DrawRenderers`
 calls fill the slices (particles, full-screen quads), so culling, filtering, pass matching and
 render-target setup work; what fails is Moon's uber shaders producing no pixels. Ruled out so
 far: the SRP batcher (off), colour write masks (`_UberShaderColorMask` 15), material constants
@@ -247,7 +247,7 @@ reaches the GPU at all (a GPU capture or a per-draw counter), then which uber va
 
 ### 2026-11-28: the intro and the title screen render
 Four bugs stood between the culled-in logo and the screen, found with a Metal-level tracer
-(`WISPS_MTL_TRACE`: draws, pipelines, render passes, bound buffers and textures, Metal sources):
+(`GLADE_MTL_TRACE`: draws, pipelines, render passes, bound buffers and textures, Metal sources):
 - Constant buffers: Unity's reflection lists only used variables, at their offsets in a buffer
   with unused ones in between; the rebuilt RDEF gave HLSLcc just those, so Metal structs were
   packed tight and read the wrong bytes. Moon's uber shaders saw a zero atlas rect, colour and
@@ -276,7 +276,7 @@ running at about 65 fps under Rosetta. Next: input, to get past "Press any key".
 
 ### 2026-11-28: keyboard input, menus and the prologue
 Keyboard input works as it is: the game reads Unity's `Input`, which the Mac player provides.
-`WISPS_PRESS_KEY` posts key presses into the player's own event queue at chosen frames, so
+`GLADE_PRESS_KEY` posts key presses into the player's own event queue at chosen frames, so
 automated runs can drive the menus. Return goes from "Press any key" to the main menu, the save
 slot screen (three empty slots, keyboard prompts), difficulty select and on into the prologue
 cutscene, which plays with water reflections. A crash on entering the prologue came from the
@@ -285,7 +285,7 @@ probably one of Moon's culling categories (water, darkening) that are not emulat
 frame rate drops to 35-65 fps in the prologue under Rosetta; saves not tried yet.
 
 ### 2026-11-28: the dark band is water without its reflection
-Bisecting layers with `WISPS_SKIP_LAYERS` found the band: `Top plane` on layer 4, the river's
+Bisecting layers with `GLADE_SKIP_LAYERS` found the band: `Top plane` on layer 4, the river's
 surface (`SeinWater/Top`), which samples `_ReflectionTex`. That texture stays empty because
 Moon's `UberWaterReflectionView` only renders reflections for water groups it finds visible in
 `OnPostCull`, from Moon's per-category culling output, which the culling shim does not produce.
@@ -312,7 +312,7 @@ step 5) the big lever. Next: frame time profile, then saves.
 ### 2026-11-28: frame rate, 25 -> 75 fps in the prologue
 Two fixes, both found by measuring. The culling category pass scanned every renderer each cull
 (18 ms); it now rescans every 60 frames and tracks the 55 candidates by instance id (0.9 ms).
-`WISPS_SAMPLE_AT` runs macOS `sample` on the player: the main thread spent its time waiting in
+`GLADE_SAMPLE_AT` runs macOS `sample` on the player: the main thread spent its time waiting in
 `GfxDeviceClient::BeginFrame` on the render thread, which was busy encoding Metal draws. Moon's
 depth slices filter renderers by depth band, which stock ignores, so every slice drew every
 renderer. Each slice's DrawRenderers now gets a cull of only its band (frustum plus two z
@@ -320,7 +320,7 @@ planes). Title screen ~66 -> ~96 fps, prologue ~25 -> ~75 fps, under Rosetta on 
 the same image. Next: saves, then audio output.
 
 ### 2026-11-28: saves path, Wwise banks, input in gameplay, audio output started
-- Settings, key bindings and (later) saves go to `~/Library/Application Support/Ori WotW/AppData/
+- Settings, key bindings and (later) saves go to `~/Library/Application Support/Glade/AppData/
   Local/Ori and the Will of The Wisps/` (LOCALAPPDATA was missing, so they landed next to the app).
 - Wwise now finds its SoundBanks (its Unity code trimmed the root off "/Users/...") and loads
   its effect plug-ins.
@@ -336,7 +336,7 @@ the same image. Next: saves, then audio output.
 Correction to the previous entry: the prologue was never stuck on audio. Its first gameplay
 section waits on a `WaitForTriggerEntity`, i.e. for the player to walk there, and the automated
 runs had only pushed Ori right, into the end of the log. Held left, Ori runs off the log into the
-forest with the camera following. Saving works end to end: `WISPS_INVOKE` called
+forest with the camera following. Saving works end to end: `GLADE_INVOKE` called
 `SaveGameController.PerformSave`, which wrote `saveFile0.uberstate` (12.5 KB) under Application
 Support; the save slot screen lists it ("Inkwater Marsh - 0%, 00:01:17, Normal") and loads it.
 Audio is still silent: Wwise enumerates the WASAPI device but never creates its output (no sink
@@ -350,7 +350,7 @@ Wwise silently created no output (its release build has no error messages). The 
 the bank's system-sink device (0xE611314A), which Wwise drives through WASAPI; `loader/wasapi.c`
 implements the endpoint on a CoreAudio output unit (48 kHz float stereo, event-driven, 10 ms
 periods). Rendered peaks sit around 0.03-0.1 on the title screen and in the prologue; with sound
-running the prologue goes on to the HUD and the first creature. `WISPS_MUTE` keeps automated runs
+running the prologue goes on to the HUD and the first creature. `GLADE_MUTE` keeps automated runs
 quiet.
 
 Roadmap status: 1 graphics, 2 audio, 3 input (keyboard) and saves work in the intro, title
@@ -364,7 +364,7 @@ checks (the IL2CPP module plus 8 MB of IL2CPP headers unpacked from the editor),
 and the shader translator without CMake, translates the shaders, builds the bridge and the app,
 and installs it into `~/Applications`. The float-icall thunks no longer need a decompiler dump:
 the bridge reads the engine calls' signatures from the game's own metadata in a first headless
-run (`WISPS_ICALL_SIGS`), which also found 12 thunks the dump had missed. `tools/release/make_dmg.sh`
+run (`GLADE_ICALL_SIGS`), which also found 12 thunks the dump had missed. `tools/release/make_dmg.sh`
 packs HEAD's tracked sources (256 KB, no game or Unity files) with a double-clickable installer.
 Tested end to end from the mounted DMG: about 5 minutes to a working app (graphics, sound,
 menus, prologue). Not done: a SwiftUI installer front end, code signing/notarization of the DMG.
@@ -372,7 +372,7 @@ menus, prologue). Not done: a SwiftUI installer front end, code signing/notariza
 ### 2026-11-28: controllers (rest of roadmap step 3)
 XInput is backed by GameController.framework (`loader/xinput.m`): up to four extended-gamepad
 controllers, buttons by position, triggers, sticks, background monitoring. Verified with a fake
-pad (`WISPS_FAKE_PAD`): the game's analog input follows it and Ori moves. Untested on real
+pad (`GLADE_FAKE_PAD`): the game's analog input follows it and Ori moves. Untested on real
 hardware; rumble is dropped for now.
 
 ### 2026-11-28: frame rate and resolution (roadmap step 6)
@@ -385,7 +385,7 @@ game's menus on macOS, ultrawide, and mod support.
 
 ### 2026-11-28: ultrawide, mods, App Nap, real frame rates (roadmap step 6)
 - Ultrawide: a 2560x1080 window renders the title screen edge to edge at 21:9, no letterboxing.
-- Mods: the bridge loads native dylibs from `~/Library/Application Support/Ori WotW/Mods`
+- Mods: the bridge loads native dylibs from `~/Library/Application Support/Glade/Mods`
   (`tools/mods/`: API header, build script, an example that caps the frame rate or turns vsync
   on). Tested: a 45 and a 60 fps cap hold, vsync locks to the display's 120 Hz.
 - The frame-rate readout was wrong: Moon's profiler hook, the bridge's per-frame tick, runs
@@ -397,7 +397,7 @@ game's menus on macOS, ultrawide, and mod support.
 Step 6 left: going through every option in the game's own menus on macOS.
 
 ### 2026-11-28: the game's display settings on macOS (roadmap step 6)
-Driven at runtime through the game's own `GameSettings` setters (WISPS_INVOKE) and read back from
+Driven at runtime through the game's own `GameSettings` setters (GLADE_INVOKE) and read back from
 the engine with a probe mod:
 - Frame rate (`TargetFramerate`): applies live, 30 and 60 fps held.
 - Vsync: reaches `QualitySettings.vSyncCount` (1, then 0). A window is already held to the

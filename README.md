@@ -1,11 +1,13 @@
-# Ori and the Will of the Wisps on Mac
+# Glade
 
-<!-- Screenshots go here once the game renders on Metal. -->
+*Ori and the Will of the Wisps* on the Mac.
 
-A native macOS port engine for the PC version of *Ori and the Will of the Wisps*.
+Glade is an unofficial macOS port of the PC version of *Ori and the Will of the Wisps*: it builds a
+native Mac app from your own copy of the game, with Metal graphics, Wwise sound through CoreAudio,
+keyboard and controllers, and saves.
 
-**Status: not playable yet.** Headless (no window, no sound), the first scene loads and the game
-loop runs for minutes without crashing. Next: graphics, audio, controllers and saves
+**Status: playable through the intro, title screen, menus and the prologue**, at about 120 fps on
+an M3 Pro under Rosetta. Work in progress: recompiling the game to native arm64 code
 ([PLAN.md](PLAN.md)).
 
 You need your own copy of the game. This repository contains no game code, executables,
@@ -41,8 +43,8 @@ under Rosetta. Not yet: the arm64 recompilation.
 ## Mods
 
 The game loads native mods: put a mod's `.dylib` in
-`~/Library/Application Support/Ori WotW/Mods/` and start it (`WISPS_NO_MODS=1` starts without
-them). `tools/mods/wisps_mod.h` is the API and `tools/mods/build_mod.sh` builds one. The example,
+`~/Library/Application Support/Glade/Mods/` and start it (`GLADE_NO_MODS=1` starts without
+them). `tools/mods/glade_mod.h` is the API and `tools/mods/build_mod.sh` builds one. The example,
 `tools/mods/examples/framecap.c`, caps the frame rate (the game runs uncapped by default):
 
 ```sh
@@ -57,13 +59,13 @@ echo 60 > ~/Library/Application\ Support/Ori\ WotW/Mods/framecap.txt     # or: e
 - Your own copy of the Microsoft Store / Xbox app PC version, 1.0.8978.0: the plain folder the
   Xbox app installs, copied to your Mac. `tools/check_game.py` checks it before anything is built
   (readable files, SHA-256). Encrypted or protected installs aren't supported. Steam is untested;
-  `WISPS_ALLOW_UNTESTED=1` tries anyway.
+  `GLADE_ALLOW_UNTESTED=1` tries anyway.
 - Unity **2018.4.24f1** from [Unity's download archive](https://unity.com/releases/editor/archive):
   the macOS editor installer and Mac Build Support (IL2CPP). Only unpacked, never installed.
 
 ## Install
 
-Get the DMG from the releases page, double-click **Install Ori and the Will of the Wisps.command**
+Get the DMG from the releases page, double-click **Install Glade.command**
 and choose your copy of the game. Or from a checkout:
 
 ```sh
@@ -73,7 +75,7 @@ tools/installer/install.sh "/path/to/your/copy"   # the folder with GameAssembly
 It checks your copy, downloads Unity 2018.4.24f1's Mac player from Unity, builds the shader
 translator and the bridge, translates the shaders and converts the data (about five minutes on an
 M3 Pro), and puts the app in `~/Applications`. Saves and settings live in
-`~/Library/Application Support/Ori WotW`.
+`~/Library/Application Support/Glade`.
 
 <details>
 <summary>Build it by hand (for developers)</summary>
@@ -91,10 +93,10 @@ clang++ -std=c++17 -O2 -Itools/HLSLcc/include tools/dxbc2metal/dxbc2metal.cpp \
   -Ltools/HLSLcc/build -lhlslcc -Wl,-rpath,@executable_path/../HLSLcc/build -o tools/dxbc2metal/dxbc2metal
 
 # Your copy of the game: the folder with GameAssembly.dll and oriandthewillofthewisps-pc_Data
-export WISPS_GAME_DIR="$HOME/Games/Ori-WotW-PC"
+export GLADE_GAME_DIR="$HOME/Games/Ori-WotW-PC"
 
 # Metal shaders for the game's data files (slow, low priority, resumable)
-tools/unityshader/addmetal_all.sh "$WISPS_GAME_DIR/oriandthewillofthewisps-pc_Data"
+tools/unityshader/addmetal_all.sh "$GLADE_GAME_DIR/oriandthewillofthewisps-pc_Data"
 
 # The app: Unity's Mac player + the bridge + your GameAssembly.dll + converted data
 tools/make_app.sh

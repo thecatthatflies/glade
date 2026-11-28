@@ -1,7 +1,7 @@
 // Step 1 test: map GameAssembly.dll, relocate it, bind imports, and look up il2cpp exports.
 // Nothing in the DLL is executed yet.
-// build: clang -arch x86_64 -O1 -g loader/main.c loader/pe.c loader/teb.c loader/shims.c -o loader/wisps-loader
-// run:   loader/wisps-loader game-files/GameAssembly.dll [--dllmain [--init <windows path to il2cpp_data>]]
+// build: clang -arch x86_64 -O1 -g loader/main.c loader/pe.c loader/teb.c loader/shims.c -o loader/glade-loader
+// run:   loader/glade-loader game-files/GameAssembly.dll [--dllmain [--init <windows path to il2cpp_data>]]
 #include <stdio.h>
 #include "pe.h"
 #include "teb.h"

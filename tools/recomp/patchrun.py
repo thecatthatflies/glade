@@ -116,7 +116,7 @@ def main():
                     "-o", os.path.join(out, "mods", "lifted.dylib")], check=True)
     if a.build_only:
         return
-    env = dict(os.environ, WISPS_FPS="1", WISPS_MODS_DIR=os.path.join(out, "mods"), WISPS_PRESS_KEY=KEYS)
+    env = dict(os.environ, GLADE_FPS="1", GLADE_MODS_DIR=os.path.join(out, "mods"), GLADE_PRESS_KEY=KEYS)
     log = os.path.join(out, "game.log")
     player = os.path.join(ROOT, "build/WotW.app/Contents/MacOS/UnityPlayer")
     with open(log, "w") as f:

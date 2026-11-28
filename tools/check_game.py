@@ -10,7 +10,7 @@ the build when
   - a file is not readable as plain data (an encrypted or protected install, which this project
     does not support and will not work around),
   - the game code is not a version this project was made for (SHA-256 of GameAssembly.dll and
-    global-metadata.dat). WISPS_ALLOW_UNTESTED=1 continues anyway, with a warning.
+    global-metadata.dat). GLADE_ALLOW_UNTESTED=1 continues anyway, with a warning.
 Exit status 0 when the build may go ahead.
 """
 import hashlib
@@ -48,7 +48,7 @@ def main():
     game = os.path.expanduser(sys.argv[1])
     for rel in ("GameAssembly.dll", METADATA):
         if not os.path.isfile(os.path.join(game, rel)):
-            fail(f"{rel} not found in {game}.\n  Point WISPS_GAME_DIR at the folder that contains "
+            fail(f"{rel} not found in {game}.\n  Point GLADE_GAME_DIR at the folder that contains "
                  f"GameAssembly.dll and {DATA} (your own installed copy of the PC game).")
 
     # Plain-data checks: a PE file starts with "MZ", IL2CPP metadata with 0xFAB11BAF.
@@ -70,11 +70,11 @@ def main():
            f"  GameAssembly.dll     SHA-256 {hashes['GameAssembly.dll']}\n"
            f"  global-metadata.dat  SHA-256 {hashes[METADATA]}\n"
            "  Supported: " + ", ".join(KNOWN) + ".")
-    if os.environ.get("WISPS_ALLOW_UNTESTED") == "1":
-        print(f"check_game: warning: {msg}\n  Continuing because WISPS_ALLOW_UNTESTED=1; expect it "
+    if os.environ.get("GLADE_ALLOW_UNTESTED") == "1":
+        print(f"check_game: warning: {msg}\n  Continuing because GLADE_ALLOW_UNTESTED=1; expect it "
               "not to work.", file=sys.stderr)
         return
-    fail(msg + "\n  WISPS_ALLOW_UNTESTED=1 tries anyway.")
+    fail(msg + "\n  GLADE_ALLOW_UNTESTED=1 tries anyway.")
 
 
 if __name__ == "__main__":

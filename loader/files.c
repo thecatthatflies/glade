@@ -113,9 +113,9 @@ int file_fd(void *h) {
     return (o && o->type == K_FILE) ? ((file_data *)o->data)->fd : -1;
 }
 
-static void trace_path(const char *what, const WCHAR *w) {   // WISPS_TRACE_FILES: game file accesses outside its data
+static void trace_path(const char *what, const WCHAR *w) {   // GLADE_TRACE_FILES: game file accesses outside its data
     static int on = -1;
-    if (on < 0) on = getenv("WISPS_TRACE_FILES") != NULL;
+    if (on < 0) on = getenv("GLADE_TRACE_FILES") != NULL;
     if (!on || !w) return;
     char m[PATH_MAX];
     win_path_to_mac(w, m, sizeof m);

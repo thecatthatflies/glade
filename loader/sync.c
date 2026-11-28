@@ -62,7 +62,7 @@ static void *new_obj(int type, int manual, int state, int count, int max) {
 }
 static void trace_new(const char *what, void *h, void *caller) {
     static int trace = -1;
-    if (trace < 0) trace = getenv("WISPS_TRACE_WAITS") != NULL;
+    if (trace < 0) trace = getenv("GLADE_TRACE_WAITS") != NULL;
     if (trace) fprintf(stderr, "[wait] %s %p created from %p\n", what, h, caller);
 }
 WINAPI void *s_CreateEventW(void *sa, BOOL manual, BOOL initial, const WCHAR *name) {
@@ -127,7 +127,7 @@ WINAPI BOOL s_DuplicateHandle(void *sp, void *src, void *tp, void **dst, DWORD a
 // ---- signaling ----------------------------------------------------------------------
 WINAPI BOOL s_SetEvent(void *h) {
     static int trace = -1;
-    if (trace < 0) trace = getenv("WISPS_TRACE_WAITS") && !strcmp(getenv("WISPS_TRACE_WAITS"), "all");
+    if (trace < 0) trace = getenv("GLADE_TRACE_WAITS") && !strcmp(getenv("GLADE_TRACE_WAITS"), "all");
     if (trace) { uint64_t tid; pthread_threadid_np(NULL, &tid); fprintf(stderr, "[wait] thread %llx sets event %p from %p\n", (unsigned long long)tid, h, __builtin_return_address(0)); }
     pthread_mutex_lock(&big);
     kobj *o = handle_get(h);
@@ -241,7 +241,7 @@ WINAPI DWORD s_WaitForMultipleObjectsEx(DWORD n, void *const *hs, BOOL all, DWOR
         }
         if (ms == 0) { pthread_mutex_unlock(&big); return WAIT_TIMEOUT; }
         static int trace = -1;
-        if (trace < 0) trace = getenv("WISPS_TRACE_WAITS") != NULL;
+        if (trace < 0) trace = getenv("GLADE_TRACE_WAITS") != NULL;
         if (trace && ms == INFINITE) {                // debugging: what a thread blocks on, and from where
             static const char *kinds[] = {"?", "event", "mutex", "semaphore", "thread", "file", "mapping"};
             uint64_t tid; pthread_threadid_np(NULL, &tid);

@@ -82,7 +82,7 @@ BRIDGE_EXPORT void il2cpp_add_internal_call(const char *name, Il2CppMethodPointe
     icalls[i] = (icall_entry){strdup(name), (void *)method, thunk};
     fp(icalls[i].name, thunk);
     static FILE *log; static int checked;
-    if (!checked) { checked = 1; const char *p = getenv("WISPS_ICALL_LOG"); if (p) log = fopen(p, "w"); }
+    if (!checked) { checked = 1; const char *p = getenv("GLADE_ICALL_LOG"); if (p) log = fopen(p, "w"); }
     if (log) { fprintf(log, "%s\n", name); fflush(log); }
     if (icall_count % 2000 == 0) fprintf(stderr, "[bridge] %d engine icalls registered\n", icall_count);
 }
@@ -177,7 +177,7 @@ BRIDGE_EXPORT void il2cpp_profiler_install_thread(Il2CppProfileThreadFunc a, Il2
 BRIDGE_EXPORT void il2cpp_unity_install_unitytls_interface(const void *tls) { (void)tls; }
 
 // ---- class lookups ---------------------------------------------------------------------------
-// Handwritten so misses can be traced: WISPS_TRACE_CLASS_MISSES=1 logs every namespace.name the
+// Handwritten so misses can be traced: GLADE_TRACE_CLASS_MISSES=1 logs every namespace.name the
 // player asks for and the DLL doesn't have (how MonoScripts are resolved to classes).
 const char *il2cpp_image_get_name(const Il2CppImage *image);
 BRIDGE_EXPORT Il2CppClass *il2cpp_class_from_name(const Il2CppImage *image, const char *namespaze, const char *name) {
@@ -186,7 +186,7 @@ BRIDGE_EXPORT Il2CppClass *il2cpp_class_from_name(const Il2CppImage *image, cons
     if (!fp) fp = bridge_resolve("il2cpp_class_from_name");
     bridge_enter();
     Il2CppClass *k = fp(image, namespaze, name);
-    if (trace < 0) trace = getenv("WISPS_TRACE_CLASS_MISSES") != NULL;
+    if (trace < 0) trace = getenv("GLADE_TRACE_CLASS_MISSES") != NULL;
     if (!k && trace)
         fprintf(stderr, "[class] miss %s: %s%s%s\n", image ? il2cpp_image_get_name(image) : "?",
                 namespaze ? namespaze : "", namespaze && *namespaze ? "." : "", name ? name : "?");
@@ -194,7 +194,7 @@ BRIDGE_EXPORT Il2CppClass *il2cpp_class_from_name(const Il2CppImage *image, cons
 }
 
 // ---- icall signatures from the game's own metadata (installer, first run) -------------------
-// WISPS_ICALL_SIGS=<file>: for every icall the player registered, the managed method it binds to
+// GLADE_ICALL_SIGS=<file>: for every icall the player registered, the managed method it binds to
 // (found through the IL2CPP API, the [MethodImpl(InternalCall)] method of that name) and the
 // register class of each parameter, for bridge/gen_typed_icalls.py. This is what the
 // installer uses instead of a decompiler dump: one headless run, then the thunks are generated.
