@@ -395,3 +395,16 @@ game's menus on macOS, ultrawide, and mod support.
 - App Nap: with a frame cap, after ~30 s without focus macOS coalesced the player's frame timer
   and a 60 fps cap fell to ~17 fps. The bridge now holds a latency-critical activity.
 Step 6 left: going through every option in the game's own menus on macOS.
+
+### 2026-11-28: the game's display settings on macOS (roadmap step 6)
+Driven at runtime through the game's own `GameSettings` setters (WISPS_INVOKE) and read back from
+the engine with a probe mod:
+- Frame rate (`TargetFramerate`): applies live, 30 and 60 fps held.
+- Vsync: reaches `QualitySettings.vSyncCount` (1, then 0). A window is already held to the
+  display's refresh by the compositor, so it only changes anything in fullscreen.
+- Resolution: applies live (the window resized from 1280x720 to 1600x900).
+- Fullscreen / windowed: not verified. The mac player uses a native fullscreen Space, and macOS
+  only runs that transition for the active app; the tests ran with the Mac locked, so Unity set
+  its fullscreen flag but the window never moved, and it ignored the switch back. Needs a check
+  with the game in front, by hand.
+- Exclusive fullscreen does not exist on macOS; Unity maps it to fullscreen window.
