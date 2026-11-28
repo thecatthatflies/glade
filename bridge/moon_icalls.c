@@ -214,7 +214,11 @@ static props *ren_state(void *r) {
 static WINAPI float ren_get_offset_z(void *r) { props *p = ren_state(r); return p ? p->offset_z : 0; }
 static WINAPI void ren_set_offset_z(void *r, float v) { props *p = ren_state(r); if (p) p->offset_z = v; }
 static WINAPI uint32_t ren_get_cull(void *r) { props *p = ren_state(r); return p ? p->culling_mask : 0; }
-static WINAPI void ren_set_cull(void *r, uint32_t v) { props *p = ren_state(r); if (p) p->culling_mask = v; }
+static int cat_masks_changed;             // a script changed a category mask: rescan (fill_categories)
+static WINAPI void ren_set_cull(void *r, uint32_t v) {
+    props *p = ren_state(r);
+    if (p && p->culling_mask != v) { p->culling_mask = v; cat_masks_changed = 1; }
+}
 static WINAPI void ren_get_bounds(void *r, float *out) {
     props *p = state(r, 0);
     if (p && (p->bits & B_HAS_BOUNDS)) memcpy(out, p->bounds, 24); else memset(out, 0, 24);
@@ -952,25 +956,41 @@ static Arr *int_array(Arr *old, int n) {
     return array_new(int_class, (uintptr_t)(n > 16 ? n : 16));
 }
 typedef struct { void *r; uint32_t mask; float zmin, zmax; } cat_candidate;
+int wisps_cat_candidates, wisps_cat_renderers;
 static void fill_categories(const uint8_t *moon_params, const uint8_t *stock_params, uint8_t *moon_results) {
     Arr *out = *(Arr **)(moon_results + 0x18);
     const uint8_t *rc = moon_params + 0x624;
     int ncat = *(const int32_t *)(rc + 0xA0);
     if (!out || ncat <= 0) return;
-    // Candidates: renderers with a category mask, refreshed once a frame.
+    // Candidates: renderers with a category mask. Scanning every renderer is slow (thousands), so
+    // the scan runs every 60 frames or after a script changed a mask; in between the candidates
+    // are kept as instance ids and looked up again each frame, so destroyed ones drop out.
+    static int *cand_ids; static int ncand_ids, cap_cand_ids, scan_frame = -1000;
     static cat_candidate *cand; static int ncand, cap_cand, cand_frame = -1;
+    MAC(from_id, void *(*)(int), "Object::FindObjectFromInstanceID");
     if (cand_frame != g_frame) {
         cand_frame = g_frame;
-        ncand = 0;
-        MAC(find_all, void *(*)(void *), "Object::FindObjectsOfType");
-        Arr *all = find_all(renderer_type());
-        for (int i = 0; i < ARRN(all); i++) {
-            void *r = AREL(all, void *, i);
-            uint32_t m = ren_get_cull(r);
-            if (!m) continue;
-            if (ncand == cap_cand) { cap_cand = cap_cand ? 2 * cap_cand : 256; cand = realloc(cand, cap_cand * sizeof *cand); }
-            cand[ncand++] = (cat_candidate){r, m, 0, 0};
+        if (g_frame - scan_frame >= 60 || cat_masks_changed) {
+            scan_frame = g_frame;
+            cat_masks_changed = 0;
+            ncand_ids = 0;
+            MAC(find_all, void *(*)(void *), "Object::FindObjectsOfType");
+            Arr *all = find_all(renderer_type());
+            for (int i = 0; i < ARRN(all); i++) {
+                void *r = AREL(all, void *, i);
+                if (!ren_get_cull(r)) continue;
+                if (ncand_ids == cap_cand_ids) { cap_cand_ids = cap_cand_ids ? 2 * cap_cand_ids : 256; cand_ids = realloc(cand_ids, cap_cand_ids * sizeof *cand_ids); }
+                cand_ids[ncand_ids++] = instance_id(r);
+            }
+            wisps_cat_renderers = ARRN(all);
         }
+        ncand = 0;
+        if (cap_cand < ncand_ids) { cap_cand = ncand_ids; cand = realloc(cand, cap_cand * sizeof *cand); }
+        for (int i = 0; i < ncand_ids; i++) {
+            void *r = from_id(cand_ids[i]);
+            if (r) cand[ncand++] = (cat_candidate){r, ren_get_cull(r), 0, 0};
+        }
+        wisps_cat_candidates = ncand;
     }
     // Visible ones: enabled, not hidden by Moon, layer in the culling mask, bounds in the frustum.
     MAC(r_enabled, u8 (*)(void *), "Renderer::get_enabled");
@@ -1094,7 +1114,20 @@ static WINAPI void ov_cull(uint8_t *moon_params, void *render_loop, uint8_t *moo
     }
     real_cull(params, render_loop, results);
     no_cull_note(results[3], no_cull_result, no_cull);
-    if (!getenv("WISPS_NO_CATEGORIES")) fill_categories(moon_params, params, moon_results);
+    if (!getenv("WISPS_NO_CATEGORIES")) {
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        fill_categories(moon_params, params, moon_results);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        static double total; static int calls;
+        total += (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+        if (++calls % 600 == 0 && getenv("WISPS_FPS")) {
+            extern int wisps_cat_candidates, wisps_cat_renderers;
+            fprintf(stderr, "[moon] culling categories: %.2f ms per cull (%d of %d renderers have categories)\n", total / 600,
+                    wisps_cat_candidates, wisps_cat_renderers);
+            total = 0;
+        }
+    }
     memcpy(moon_results, results, 3 * sizeof(void *));
     *(void **)(moon_results + 0x28) = results[3];
     *(void **)(moon_results + 0x30) = results[4];
