@@ -123,3 +123,12 @@ error otherwise. README: a Legal section.
 ### 2026-11-28: repository ready to publish
 README, GPL-3.0, this plan. No game content in the tree or its history; `.gitignore` blocks
 game data, binaries, audio banks and dumps.
+
+### 2026-11-28: a Metal device and a window
+Windows data lists only D3D11 in `BuildSettings.m_GraphicsAPIs`, so the Mac player fell back to
+its null graphics device. The converter now lists Metal: the player opens a Metal device on the
+GPU, shows a window and runs the game loop. The window stays black: compute
+shaders (`Kernel 'CullLights' not found`, about 35,000 times a minute) still have only D3D11
+kernels, and Unity's built-in shaders in `Resources/unity_builtin_extra` (`Sprites/Default`...)
+have no Metal programs yet. Next: Metal kernels for compute shaders, then the built-in shaders.
+(Screenshots: Stage Manager parks the window in its side strip, so capture it in front.)
