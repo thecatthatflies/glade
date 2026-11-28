@@ -16,12 +16,30 @@ typedef struct cpu {
 typedef void (*lifted_fn)(cpu_t *);
 
 // An xmm register in lifted code.
-typedef union { uint8_t b[16]; float f[4]; double d[2]; uint32_t u[4]; int32_t i[4]; uint64_t q[2]; } xmm_t;
+typedef union { uint8_t b[16]; uint16_t w[8]; int16_t h[8]; int8_t c[16]; float f[4]; double d[2]; uint32_t u[4]; int32_t i[4]; uint64_t q[2]; int64_t l[2]; } xmm_t;
 // Loads n bytes (4, 8 or 16) into the low end of an otherwise zero register.
 static inline xmm_t LDX(uint64_t a, int n) { xmm_t v = {{0}}; memcpy(&v, (const void *)(uintptr_t)a, n); return v; }
 static inline xmm_t XQ(uint64_t q) { xmm_t v = {{0}}; v.q[0] = q; return v; }
 // cvttss2si / cvttsd2si: out of range and NaN give the "integer indefinite" value.
 static inline uint64_t cvtt_32(double v) { return (v != v || v >= 2147483648.0 || v < -2147483648.0) ? 0x80000000u : (uint32_t)(int32_t)v; }
+// cvtps2dq / cvtss2si / cvtsd2si: rounded by the current mode (MXCSR on x86, nearest by default).
+static inline uint64_t cvtr_32(double v) { double r = __builtin_rint(v); return (r != r || r >= 2147483648.0 || r < -2147483648.0) ? 0x80000000u : (uint32_t)(int32_t)r; }
+static inline uint64_t cvtr_64(double v) { double r = __builtin_rint(v); return (r != r || r >= 9223372036854775808.0 || r < -9223372036854775808.0) ? 0x8000000000000000ull : (uint64_t)(int64_t)r; }
+// stmxcsr / ldmxcsr: the thread's real MXCSR when the lifted code runs on x86.
+static inline uint32_t rt_stmxcsr(void) {
+#if defined(__x86_64__)
+    return __builtin_ia32_stmxcsr();
+#else
+    return 0x1f80;
+#endif
+}
+static inline void rt_ldmxcsr(uint32_t v) {
+#if defined(__x86_64__)
+    __builtin_ia32_ldmxcsr(v);
+#else
+    (void)v;
+#endif
+}
 static inline uint64_t cvtt_64(double v) { return (v != v || v >= 9223372036854775808.0 || v < -9223372036854775808.0) ? 0x8000000000000000ull : (uint64_t)(int64_t)v; }
 
 // ---- memory -------------------------------------------------------------------------------

@@ -165,10 +165,33 @@ def flags(kind, a, b, res, size):
     return f"fk = {kind}; fa = {a}; fb = {b}; fr = {res}; fsz = {size};"
 
 
+STRING_OPS = {"movsb": 1, "movsw": 2, "movsd": 4, "movsq": 8, "stosb": 1, "stosw": 2, "stosd": 4, "stosq": 8}
+
+
+def lift_string(op, rep):
+    """movs/stos, alone or with rep (the direction flag is clear, as both ABIs require at calls)."""
+    n = STRING_OPS[op]
+    step = (f"memcpy((void *)(uintptr_t)r7_, (const void *)(uintptr_t)r6_, {n}); r6_ += {n}; r7_ += {n};" if op.startswith("movs")
+            else f"{{ {CTYPE[n]} v_ = ({CTYPE[n]})r0_; memcpy((void *)(uintptr_t)r7_, &v_, {n}); }} r7_ += {n};")
+    if not rep:
+        return step
+    # Element by element, as the hardware does: an overlapping forward copy repeats a pattern.
+    return f"for (; r1_; r1_--) {{ {step} }}"
+
+
 def lift_insn(va, mn, ops, next_va, labels, locked=False):
-    o = [parse_operand(x, next_va) for x in split_ops(ops)] if ops and not mn.startswith("nop") else []
-    if mn in ("rep", "repne", "repe") or mn.startswith("rep ") or mn == "<unknown>":
+    if mn in ("rep", "repne", "repe") or mn.startswith("rep "):
+        inner = ops.split()[0] if ops else ""
+        if mn == "rep" and inner in STRING_OPS:
+            return lift_string(inner, True)
+        raise Unsupported(f"{mn} {inner}".strip())
+    if mn in STRING_OPS and "es:" in ops:    # movsd is also the SSE move; the string one names es:[rdi]
+        return lift_string(mn, False)
+    if mn == "<unknown>":
         raise Unsupported(mn)
+    if mn.startswith("prefetch"):
+        return ""
+    o = [parse_operand(x, next_va) for x in split_ops(ops)] if ops and not mn.startswith("nop") else []
     v = lift_vector(mn, o)
     if v is not None:
         return v
@@ -184,6 +207,9 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
             raise Unsupported(f"{mn} with {len(o)} operands")
         return o[0], o[1]
 
+    if mn == "bswap":
+        (d,) = o
+        return write(d, f"__builtin_bswap{d.size * 8}({read(d)})")
     if mn in ("nop", "int3") or mn.startswith("nop"):
         return "" if mn != "int3" else "__builtin_trap();"
     if mn in ("mov", "movabs"):
@@ -455,8 +481,110 @@ def lift_vector(mn, o):
         d, s_ = o
         lane, n = ("f", 4) if mn == "cvttss2si" else ("d", 8)
         return write(d, f"cvtt_{d.size * 8}(({xget(s_, n)}).{lane}[0])")
+    v = lift_vector_more(mn, o)
+    if v is not None:
+        return v
     if any(x.kind == "xmm" for x in o):
         raise Unsupported(mn)
+    return None
+
+
+# Integer lanes by element size: the xmm_t view (unsigned, signed) and the lane count.
+LANES = {"b": ("b", "c", 16), "w": ("w", "h", 8), "d": ("u", "i", 4), "q": ("q", "l", 2)}
+# cmpXXss/sd/ps/pd predicates as C on a_, b_ (lanes of the same type). The ordered ones are false
+# when either is NaN, the negated ones true, as on x86.
+CMP_PRED = {"eq": "a_ == b_", "lt": "a_ < b_", "le": "a_ <= b_", "unord": "a_ != a_ || b_ != b_",
+            "neq": "!(a_ == b_)", "nlt": "!(a_ < b_)", "nle": "!(a_ <= b_)", "ord": "a_ == a_ && b_ == b_"}
+
+
+def lift_vector_more(mn, o):
+    m = re.fullmatch(r"punpck([lh])(bw|wd|dq|qdq)", mn)
+    if m:                                    # interleave the low (or high) halves of d and s
+        half, kind = m.groups()
+        lane, _, n = LANES[{"bw": "b", "wd": "w", "dq": "d", "qdq": "q"}[kind]]
+        d, s_ = o
+        off = 0 if half == "l" else n // 2
+        sets = " ".join(f"x{d.reg}_.{lane}[{2 * i}] = a_.{lane}[{off + i}]; x{d.reg}_.{lane}[{2 * i + 1}] = b_.{lane}[{off + i}];"
+                        for i in range(n // 2))
+        return f"{{ xmm_t a_ = x{d.reg}_, b_ = {xget(s_)}; {sets} }}"
+    if mn in ("movshdup", "movsldup"):
+        d, s_ = o
+        k = 1 if mn == "movshdup" else 0
+        return (f"{{ xmm_t a_ = {xget(s_)}; x{d.reg}_.u[0] = a_.u[{k}]; x{d.reg}_.u[1] = a_.u[{k}]; "
+                f"x{d.reg}_.u[2] = a_.u[{2 + k}]; x{d.reg}_.u[3] = a_.u[{2 + k}]; }}")
+    if mn == "movddup":
+        d, s_ = o
+        return f"{{ xmm_t a_ = {xget(s_, 8)}; x{d.reg}_.q[0] = a_.q[0]; x{d.reg}_.q[1] = a_.q[0]; }}"
+    if mn == "shufpd":
+        d, s_, imm = o
+        k = imm.value
+        return f"{{ xmm_t a_ = x{d.reg}_, b_ = {xget(s_)}; x{d.reg}_.q[0] = a_.q[{k & 1}]; x{d.reg}_.q[1] = b_.q[{(k >> 1) & 1}]; }}"
+    if mn in ("movlps", "movlpd", "movhps", "movhpd"):
+        d, s_ = o
+        q = 0 if mn[3] == "l" else 1
+        if d.kind == "mem":
+            return f"ST64({d.addr}, x{s_.reg}_.q[{q}]);"
+        return f"x{d.reg}_.q[{q}] = {read(s_, 8)};"
+    if mn in ("movhlps", "movlhps"):
+        d, s_ = o
+        return (f"x{d.reg}_.q[0] = x{s_.reg}_.q[1];" if mn == "movhlps" else f"x{d.reg}_.q[1] = x{s_.reg}_.q[0];")
+    m = re.fullmatch(r"cmp(eq|lt|le|unord|neq|nlt|nle|ord)(ss|sd|ps|pd)", mn)
+    if m:
+        pred, ty = m.groups()
+        d, s_ = o
+        fl, il, n = ("f", "u", 4) if ty in ("ss", "ps") else ("d", "q", 2)
+        lanes = [0] if ty in ("ss", "sd") else range(n)
+        src = xget(s_, 4 if ty == "ss" else 8) if ty in ("ss", "sd") else xget(s_)
+        body = " ".join(f"{{ __typeof__(x{d.reg}_.{fl}[0]) a_ = x{d.reg}_.{fl}[{i}], b_ = s_.{fl}[{i}]; "
+                        f"x{d.reg}_.{il}[{i}] = ({CMP_PRED[pred]}) ? ~(__typeof__(x{d.reg}_.{il}[0]))0 : 0; }}" for i in lanes)
+        return f"{{ xmm_t s_ = {src}; {body} }}"
+    m = re.fullmatch(r"p(add|sub)([bwdq])", mn)
+    if m:
+        op, k = m.groups()
+        lane, _, n = LANES[k]
+        d, s_ = o
+        sign = "+" if op == "add" else "-"
+        return f"{{ xmm_t s_ = {xget(s_)}; " + " ".join(f"x{d.reg}_.{lane}[{i}] {sign}= s_.{lane}[{i}];" for i in range(n)) + " }"
+    m = re.fullmatch(r"pcmp(eq|gt)([bwdq])", mn)
+    if m:
+        op, k = m.groups()
+        lane, slane, n = LANES[k]
+        d, s_ = o
+        v = lane if op == "eq" else slane
+        rel = "==" if op == "eq" else ">"
+        return (f"{{ xmm_t s_ = {xget(s_)}; " + " ".join(
+            f"x{d.reg}_.{lane}[{i}] = x{d.reg}_.{v}[{i}] {rel} s_.{v}[{i}] ? ~(__typeof__(x{d.reg}_.{lane}[0]))0 : 0;"
+            for i in range(n)) + " }")
+    if mn in ("haddps", "haddpd"):
+        d, s_ = o
+        if mn == "haddps":
+            return (f"{{ xmm_t a_ = x{d.reg}_, b_ = {xget(s_)}; x{d.reg}_.f[0] = a_.f[0] + a_.f[1]; x{d.reg}_.f[1] = a_.f[2] + a_.f[3]; "
+                    f"x{d.reg}_.f[2] = b_.f[0] + b_.f[1]; x{d.reg}_.f[3] = b_.f[2] + b_.f[3]; }}")
+        return f"{{ xmm_t a_ = x{d.reg}_, b_ = {xget(s_)}; x{d.reg}_.d[0] = a_.d[0] + a_.d[1]; x{d.reg}_.d[1] = b_.d[0] + b_.d[1]; }}"
+    if mn in ("cvtps2dq", "cvttps2dq"):
+        d, s_ = o
+        fn = "cvtr_32" if mn == "cvtps2dq" else "cvtt_32"
+        return "{ xmm_t a_ = " + xget(s_) + "; " + " ".join(f"x{d.reg}_.u[{i}] = (uint32_t){fn}(a_.f[{i}]);" for i in range(4)) + " }"
+    if mn in ("cvtss2si", "cvtsd2si"):
+        d, s_ = o
+        lane, n = ("f", 4) if mn == "cvtss2si" else ("d", 8)
+        return write(d, f"cvtr_{d.size * 8}(({xget(s_, n)}).{lane}[0])")
+    # Reciprocal approximations: x86 gives about 12 bits; this gives the exact value, which every
+    # use of them (a Newton step after, or a rough scale) is fine with.
+    if mn in ("rcpps", "rsqrtps"):
+        d, s_ = o
+        e = "1.0f / a_.f[{i}]" if mn == "rcpps" else "1.0f / __builtin_sqrtf(a_.f[{i}])"
+        return "{ xmm_t a_ = " + xget(s_) + "; " + " ".join(f"x{d.reg}_.f[{i}] = " + e.format(i=i) + ";" for i in range(4)) + " }"
+    if mn in ("rcpss", "rsqrtss"):
+        d, s_ = o
+        e = "1.0f / a_.f[0]" if mn == "rcpss" else "1.0f / __builtin_sqrtf(a_.f[0])"
+        return f"{{ xmm_t a_ = {xget(s_, 4)}; x{d.reg}_.f[0] = {e}; }}"
+    if mn == "stmxcsr":
+        (d,) = o
+        return f"ST32({d.addr}, rt_stmxcsr());"
+    if mn == "ldmxcsr":
+        (s_,) = o
+        return f"rt_ldmxcsr(LD32({s_.addr}));"
     return None
 
 

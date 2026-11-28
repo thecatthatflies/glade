@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Instruction-level test of the lifter: each case below is assembled into a test library of our
+own, lifted through the Mach-O front end, and run as the real CPU and as lifted C from the same
+random registers and memory (rt/insn_main.c). No game code is involved.
+
+usage: tools/recomp/insn_test.py [substring]      only the cases containing it
+out:   build/recomp/insn_test/
+"""
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+OUT = os.path.join(ROOT, "build", "recomp", "insn_test")
+sys.path.insert(0, HERE)
+
+# Memory operands use [rdi] and [rsi] (random buffers). Several lines in one case run in order.
+CASES = [
+    # integer
+    "bswap eax", "bswap rax", "bswap r9d", "bswap r15",
+    "prefetcht0 [rdi]", "prefetchnta [rsi + 8]",
+    # string instructions
+    "rep movsb", "rep movsw", "rep movsd", "rep movsq", "movsb", "movsq",
+    "rep stosb", "rep stosw", "rep stosd", "rep stosq", "stosb", "stosd",
+    "lea rsi, [rdi + 3]\nrep movsb",                      # overlapping forward copy
+    # unpacks and shuffles
+    "punpcklbw xmm0, xmm1", "punpcklwd xmm2, xmm3", "punpckldq xmm4, xmm5", "punpcklqdq xmm6, xmm7",
+    "punpckhbw xmm0, xmm1", "punpckhwd xmm2, xmm3", "punpckhdq xmm4, xmm5", "punpckhqdq xmm6, xmm7",
+    "punpcklbw xmm0, [rdi]", "punpcklqdq xmm1, [rsi]",
+    "movshdup xmm0, xmm1", "movsldup xmm2, xmm3", "movshdup xmm4, [rdi]", "movddup xmm5, xmm6", "movddup xmm5, [rsi]",
+    "shufpd xmm0, xmm1, 0", "shufpd xmm0, xmm1, 1", "shufpd xmm0, xmm1, 2", "shufpd xmm0, xmm1, 3", "shufpd xmm2, [rdi], 1",
+    "shufps xmm0, xmm1, 0x1b", "pshufd xmm2, xmm3, 0x4e", "unpcklps xmm0, xmm1", "unpcklpd xmm2, xmm3", "unpckhpd xmm4, xmm5",
+    "movlps xmm0, [rdi]", "movhps xmm1, [rsi]", "movlpd xmm2, [rdi]", "movhpd xmm3, [rsi]",
+    "movlps [rdi], xmm4", "movhps [rsi], xmm5", "movhlps xmm6, xmm7", "movlhps xmm8, xmm9",
+    # compares
+    *[f"cmp{p}{t} xmm0, xmm1" for p in ("eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord") for t in ("ss", "sd", "ps", "pd")],
+    "cmpltss xmm2, [rdi]", "cmpleps xmm3, [rsi]", "cmpnltsd xmm4, [rdi]",
+    # packed integers
+    *[f"p{op}{k} xmm0, xmm1" for op in ("add", "sub") for k in "bwdq"], "paddd xmm2, [rdi]",
+    *[f"pcmp{op}{k} xmm0, xmm1" for op in ("eq", "gt") for k in "bwd"],
+    "pxor xmm0, xmm1", "pand xmm2, xmm3", "por xmm4, [rdi]", "pandn xmm5, xmm6",
+    # arithmetic, conversions
+    "haddps xmm0, xmm1", "haddpd xmm2, xmm3", "haddps xmm4, [rdi]",
+    "addps xmm0, xmm1", "subsd xmm2, xmm3", "mulss xmm4, [rdi]", "divpd xmm5, xmm6", "minss xmm0, xmm1", "maxpd xmm2, xmm3",
+    "sqrtss xmm0, xmm1", "sqrtpd xmm2, xmm3",
+    "cvtps2dq xmm0, xmm1", "cvttps2dq xmm2, xmm3", "cvtdq2ps xmm4, xmm5",
+    "cvtss2si eax, xmm0", "cvtss2si rax, xmm1", "cvtsd2si ecx, xmm2", "cvtsd2si r8, xmm3",
+    "cvttss2si eax, xmm0", "cvttsd2si rdx, xmm1", "cvtsi2ss xmm0, eax", "cvtsi2sd xmm1, rcx",
+    "cvtss2sd xmm0, xmm1", "cvtsd2ss xmm2, xmm3", "cvtps2pd xmm4, xmm5", "cvtpd2ps xmm6, xmm7",
+    "stmxcsr [rdi]",
+    "stmxcsr [rdi]\nldmxcsr [rdi]",
+    # moves
+    "movd xmm0, eax", "movq xmm1, rcx", "movd edx, xmm2", "movq r8, xmm3", "movss xmm4, [rdi]", "movsd xmm5, [rsi]",
+    "movss [rdi], xmm6", "movsd xmm7, xmm8", "movaps xmm9, xmm10", "movups xmm11, [rdi]", "movdqu [rsi], xmm12",
+    "psrldq xmm0, 3", "pslldq xmm1, 5",
+]
+
+
+def main():
+    import lift
+    import macho
+    only = sys.argv[1] if len(sys.argv) > 1 else None
+    os.makedirs(OUT, exist_ok=True)
+    asm = os.path.join(OUT, "tests.S")
+    with open(asm, "w") as f:
+        f.write(".intel_syntax noprefix\n.text\n")
+        for i, case in enumerate(CASES):
+            f.write(f".globl _t_{i}\n.p2align 4\n_t_{i}:\n" + "".join(f"  {x}\n" for x in case.split("\n")) + "  ret\n")
+    lib = os.path.join(OUT, "tests.dylib")
+    subprocess.run(["clang", "-arch", "x86_64", "-dynamiclib", asm, "-o", lib], check=True)
+    m = macho.MachO(lib)
+    addr = {name: va for va, name in m.names.items()}
+    starts = sorted(addr[f"_t_{i}"] for i in range(len(CASES)))
+    end = dict(zip(starts, starts[1:] + [m.text[1]]))
+    lifted, entries = [], []
+    for i, case in enumerate(CASES):
+        va = addr[f"_t_{i}"]
+        try:
+            lifted.append(lift.lift_function(lib, va, end[va]).replace(f"f_{va:x}", f"lifted_{i}"))
+            entries.append(f'  {{"t_{i}", lifted_{i}, "{case.replace(chr(10), "; ")}"}},\n')
+        except lift.Unsupported as e:
+            print(f"not lifted: {case.replace(chr(10), '; ')}: {e}")
+    src = os.path.join(OUT, "lifted_tests.c")
+    with open(src, "w") as f:
+        f.write('#include "recomp.h"\n' + "".join(lifted))
+        f.write("typedef struct { const char *name; lifted_fn fn; const char *text; } insn_test;\n")
+        f.write("const insn_test insn_tests[] = {\n" + "".join(entries) + "};\n")
+        f.write(f"const unsigned insn_test_count = {len(entries)};\n")
+    rt = os.path.join(HERE, "rt")
+    exe = os.path.join(OUT, "insn_test")
+    subprocess.run(["clang", "-arch", "x86_64", "-O1", "-w", f"-I{rt}", src, os.path.join(rt, "insn_main.c"),
+                    os.path.join(rt, "rt.c"), os.path.join(rt, "call_native_x86.S"), "-o", exe], check=True)
+    r = subprocess.run([exe] + ([only] if only else []), env=dict(os.environ, INSN_LIB=lib))
+    sys.exit(r.returncode)
+
+
+if __name__ == "__main__":
+    main()
