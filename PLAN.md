@@ -368,3 +368,9 @@ run (`WISPS_ICALL_SIGS`), which also found 12 thunks the dump had missed. `tools
 packs HEAD's tracked sources (256 KB, no game or Unity files) with a double-clickable installer.
 Tested end to end from the mounted DMG: about 5 minutes to a working app (graphics, sound,
 menus, prologue). Not done: a SwiftUI installer front end, code signing/notarization of the DMG.
+
+### 2026-11-28: controllers (rest of roadmap step 3)
+XInput is backed by GameController.framework (`loader/xinput.m`): up to four extended-gamepad
+controllers, buttons by position, triggers, sticks, background monitoring. Verified with a fake
+pad (`WISPS_FAKE_PAD`): the game's analog input follows it and Ori moves. Untested on real
+hardware; rumble is dropped for now.
