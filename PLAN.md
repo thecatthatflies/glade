@@ -148,3 +148,10 @@ its culling results over Moon's fields (IndexOutOfRange in `OnRenderImage`, then
 `Array.Copy`). Next: shim `GetCullingParameters_Internal` and `Internal_Cull_Injected` between the
 two layouts, and rebuild Moon's renderer culling categories from `Renderer.m_CullingCategoryMask`
 (kept in a side table instead of dropped during conversion).
+
+### 2026-11-28: culling through the stock player; the screen turns white
+`GetCullingParameters_Internal` and `Internal_Cull_Injected` go through stock-layout copies of
+Moon's culling structs. Moon's render pipeline now renders every frame without an error (the only
+exceptions left are Wwise). Frames 1-1200 are black, then from about frame 1500 the image is solid
+white. Suspects: the final post-process/tonemapping getting bad values, or constant-buffer layouts
+of the converted Metal shaders. Moon's renderer culling categories are still empty.
