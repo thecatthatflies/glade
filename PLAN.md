@@ -598,3 +598,17 @@ what's different from GameAssembly, to do next:
   VM_PROT_COPY gives the process its own copy of the page.
 - c++ exceptions unwind with libunwind (compact unwind / dwarf), which doesn't know call_native's
   return address; unity is mostly built without exceptions, to be checked.
+
+### 2026-11-28: lifted UnityPlayer code runs; a frame-time benchmark
+- `tools/recomp/unityrun.py` builds mods/unity.dylib: the mod finds UnityPlayer.dylib's slide
+  through dyld, registers its table with the runtime and patches its code (dyld's code pages are
+  patched through a private copy, vm_protect with VM_PROT_COPY). a random 1,415 of its functions
+  ran lifted headless for 3,000 frames (20 million entries into lifted code), no crash. the whole
+  image builds in 4.5 minutes: 61,586 lifted, 45,007 patchable; not run yet.
+- `tools/bench.py`: runs the game from a fresh profile (the prologue), a copy of the player's save
+  or a snapshot, in a throwaway home folder, and reports average fps, 1% low and frame-time
+  percentiles from per-frame times the bridge records (GLADE_FRAMETIMES).
+- moon's verlet playable (cloth, ears, tails) is now a pass-through playable instead of a failed
+  creation, which had the game throw "The Playable is null" every frame. the verlet simulation
+  itself is still to do.
+- gameplay today: 40-50 fps on an m3 pro at 1800x1130, ~32 in particle-heavy scenes.
