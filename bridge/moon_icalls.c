@@ -886,7 +886,9 @@ static WINAPI void frame_timings_capture(void) {
     if (uf != last_unity_frame) {
         last_unity_frame = uf;
         glade_mods_tick(uf);
-        if (uf % 120 == 0 && getenv("GLADE_FPS")) {           // frame rate, every 120 frames
+        static int fps_log = -1;     // read once: getenv takes a lock, and the gc suspends threads anywhere
+        if (fps_log < 0) fps_log = getenv("GLADE_FPS") != NULL;
+        if (uf % 120 == 0 && fps_log) {           // frame rate, every 120 frames
             static struct timespec last;
             struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
             if (last.tv_sec) {
@@ -1216,7 +1218,9 @@ static WINAPI void ov_cull(uint8_t *moon_params, void *render_loop, uint8_t *moo
         clock_gettime(CLOCK_MONOTONIC, &t1);
         static double total; static int calls;
         total += (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
-        if (++calls % 600 == 0 && getenv("GLADE_FPS")) {
+        static int fps_log = -1;
+        if (fps_log < 0) fps_log = getenv("GLADE_FPS") != NULL;
+        if (++calls % 600 == 0 && fps_log) {
             extern int glade_cat_candidates, glade_cat_renderers;
             fprintf(stderr, "[moon] culling categories: %.2f ms per cull (%d of %d renderers have categories)\n", total / 600,
                     glade_cat_candidates, glade_cat_renderers);

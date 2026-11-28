@@ -167,7 +167,9 @@ static bool moon_generic_ok(Il2CppClass *klass) {
         }
     }
     bool ok = il2cpp_class_has_attribute(klass, serializable_generic_attr);
-    if (getenv("GLADE_TRACE_GENERICS")) fprintf(stderr, "[generic] %s -> %s\n", il2cpp_class_get_name(klass), ok ? "serialized" : "skipped");
+    static int trace = -1;
+    if (trace < 0) trace = getenv("GLADE_TRACE_GENERICS") != NULL;
+    if (trace) fprintf(stderr, "[generic] %s -> %s\n", il2cpp_class_get_name(klass), ok ? "serialized" : "skipped");
     return ok;
 }
 static void patch_generic_check(uint8_t *text, size_t size) {
