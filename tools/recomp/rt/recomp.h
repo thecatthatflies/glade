@@ -119,12 +119,14 @@ void call_native(cpu_t *c, uint64_t fn);
 // address sits on the x86 stack, the original return address (the thunk's is there meanwhile),
 // and the side stack pointer to go back to if an exception unwinds past it.
 #define RT_SHADOW_MAX 4096
-typedef struct { uint64_t slot, ra, side_sp; } rt_shadow;
-typedef struct {
-    uint64_t side_sp, fn;                    // used by call_native_x86.S at these offsets
-    uint64_t native_slot;                    // slot of the innermost such call, or ~0
-    uint64_t nshadow;
-    rt_shadow shadow[RT_SHADOW_MAX];
+// `host` is call_native's own frame on the side stack (call_native_x86.S fills it in).
+typedef struct { uint64_t slot, ra, side_sp, host; } rt_shadow;
+typedef struct {                             // field offsets are used by call_native_x86.S
+    uint64_t side_sp, fn;                    // 0, 8
+    uint64_t native_slot;                    // 16: slot of the innermost such call, or ~0
+    uint64_t nshadow;                        // 24
+    uint64_t scratch;                        // 32
+    rt_shadow shadow[RT_SHADOW_MAX];         // 40, 32 bytes each
 } rt_thread;
 rt_thread *rt_thread_init(void);
 // The unwinder's view of a frame that returns into call_native: the original return address.

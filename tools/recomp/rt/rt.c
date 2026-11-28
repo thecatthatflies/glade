@@ -1,11 +1,19 @@
 // Runtime for lifted code: call dispatch, per-thread side stacks, patching (see recomp.h).
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/mman.h>
 
 #include "recomp.h"
 
 #define SIDE_STACK_SIZE (4u << 20)
+
+#include <stddef.h>
+// call_native_x86.S uses these offsets.
+_Static_assert(offsetof(rt_thread, side_sp) == 0 && offsetof(rt_thread, fn) == 8 && offsetof(rt_thread, native_slot) == 16 &&
+               offsetof(rt_thread, nshadow) == 24 && offsetof(rt_thread, scratch) == 32 && offsetof(rt_thread, shadow) == 40,
+               "rt_thread layout");
+_Static_assert(sizeof(rt_shadow) == 32 && offsetof(rt_shadow, slot) == 0 && offsetof(rt_shadow, host) == 24, "rt_shadow layout");
 
 uint64_t rt_tls_off;                         // gs offset of the thread state slot (key * 8)
 static pthread_key_t rt_key;
@@ -74,10 +82,15 @@ void rt_call(cpu_t *c, uint64_t target) {
     sh->slot = c->gpr[RSP];
     sh->ra = ra;
     sh->side_sp = t->side_sp;
+    sh->host = 0;                            // call_native fills it in
     uint64_t outer = t->native_slot;
     t->native_slot = sh->slot;
     c->gpr[RSP] += 8;
+    uint64_t want_rsp = c->gpr[RSP];
     call_native(c, target);
+    if (getenv("GLADE_RT_CHECK") && c->gpr[RSP] != want_rsp)   // debugging: a native call that moved rsp
+        fprintf(stderr, "[rt] native call to %#llx returned with rsp %+lld (return address %#llx)\n",
+                (unsigned long long)target, (long long)(c->gpr[RSP] - want_rsp), (unsigned long long)ra);
     ST64(c->gpr[RSP] - 8, ra);
     t->nshadow--;
     t->native_slot = outer;

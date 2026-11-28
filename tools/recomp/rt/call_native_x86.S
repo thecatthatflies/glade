@@ -12,6 +12,11 @@
 #define ST_SIDE_SP 0
 #define ST_FN 8
 #define ST_NATIVE_SLOT 16
+#define ST_NSHADOW 24
+#define ST_SCRATCH 32
+#define ST_SHADOW 40                    // rt_shadow records, 32 bytes: slot, ra, side_sp, host
+#define SH_SLOT 0
+#define SH_HOST 24
 
 .macro THREAD_STATE reg
     mov \reg, [rip + _rt_tls_off]
@@ -33,6 +38,12 @@ _call_native:
     push qword ptr [r11 + ST_SIDE_SP]   // the side stack pointer to restore
     mov [r11 + ST_SIDE_SP], rsp         // lifted code entered from here on builds below this
     mov [r11 + ST_FN], rsi
+    mov rax, [r11 + ST_NSHADOW]         // rt_call's record for this call is the top one: note
+    test rax, rax                       // where this frame is, for the way back
+    jz 1f
+    shl rax, 5
+    mov [r11 + rax + ST_SHADOW - 32 + SH_HOST], rsp
+1:
     .irp i, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
     movdqu xmm\i, [rdi + 128 + 16 * \i]
     .endr
@@ -54,9 +65,31 @@ _call_native:
     call [r11 + ST_FN]
     .globl _call_native_ret
 _call_native_ret:                       // the unwinder maps this back (rt_return_fixup)
+    // Find our frame through our record, by the return address slot (rsp - 8 now), not through
+    // the side stack pointer: if an exception unwound out of lifted code that original code
+    // called from inside this call, and original code caught it, that pointer still describes
+    // the dead inner frames. Records above ours are dead too. Only r10, r11 (volatile) and,
+    // saved for the moment, rax are used.
     THREAD_STATE r11
-    mov r11, [r11 + ST_SIDE_SP]         // our frame: [0] saved side sp, [8] c
-    mov r11, [r11 + 8]
+    mov [r11 + ST_SCRATCH], rax
+    mov rax, [r11 + ST_NSHADOW]
+    shl rax, 5
+2:  sub rax, 32
+    jb 3f                               // no record (a direct call_native): old behaviour
+    mov r10, [r11 + rax + ST_SHADOW + SH_SLOT]
+    add r10, 8
+    cmp r10, rsp
+    jne 2b
+    mov r10, rax
+    shr r10, 5
+    inc r10
+    mov [r11 + ST_NSHADOW], r10         // drop the dead records above ours
+    mov r10, [r11 + rax + ST_SHADOW + SH_HOST]
+    mov [r11 + ST_SIDE_SP], r10
+    jmp 4f
+3:  mov r10, [r11 + ST_SIDE_SP]
+4:  mov rax, [r11 + ST_SCRATCH]
+    mov r11, [r10 + 8]                  // our frame: [0] saved side sp, [8] c
     mov [r11 + 0], rax
     mov [r11 + 8], rcx
     mov [r11 + 16], rdx
@@ -67,8 +100,8 @@ _call_native_ret:                       // the unwinder maps this back (rt_retur
     mov [r11 + 56], rdi
     mov [r11 + 64], r8
     mov [r11 + 72], r9
-    mov [r11 + 80], r10
-    mov qword ptr [r11 + 88], 0         // r11 itself: volatile, gone
+    mov qword ptr [r11 + 80], 0         // r10 and r11: volatile, used above
+    mov qword ptr [r11 + 88], 0
     mov [r11 + 96], r12
     mov [r11 + 104], r13
     mov [r11 + 112], r14
