@@ -207,6 +207,59 @@ static void patch_generic_serialization(void) {
     }
 }
 
+// ---- player-specific data addresses ------------------------------------------------------------
+// Some engine state has no exported symbol. Its address in each known Unity 2018.4.24f1 Mac player
+// build, keyed by the dylib's LC_UUID (offsets from the player's dSYM).
+#include <mach-o/loader.h>
+#include <uuid/uuid.h>
+static const struct { const char *uuid; uintptr_t graphics_caps_ptr, format_descs; } known_players[] = {
+    {"724FF3F5-8CDD-36CA-8811-5D92CE470968", 0x1627ac0, 0x161ca50},   // macosx64_nondevelopment_il2cpp
+};
+static uintptr_t player_offset(size_t field) {
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        if (!strstr(_dyld_get_image_name(i), "UnityPlayer.dylib")) continue;
+        const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(i);
+        const struct load_command *lc = (const struct load_command *)(mh + 1);
+        for (uint32_t c = 0; c < mh->ncmds; c++, lc = (const struct load_command *)((const char *)lc + lc->cmdsize)) {
+            if (lc->cmd != LC_UUID) continue;
+            uuid_string_t str;
+            uuid_unparse_upper(((const struct uuid_command *)lc)->uuid, str);
+            for (size_t k = 0; k < sizeof known_players / sizeof *known_players; k++)
+                if (!strcmp(known_players[k].uuid, str))
+                    return (uintptr_t)mh + *(const uintptr_t *)((const char *)&known_players[k] + field);
+            fprintf(stderr, "[bridge] unknown UnityPlayer.dylib build %s: player-specific fixes skipped\n", str);
+            return 0;
+        }
+    }
+    return 0;
+}
+
+// Unity 2018.4's Metal backend leaves some formats out of its caps table that Apple GPUs support,
+// so textures in them fail to create ("'R32_UInt' is not supported for Render usage"). Wisps' tiled
+// light culling writes its light indices to an R32_UInt render texture from a compute shader.
+// GraphicsCaps keeps a usage bitmask per GraphicsFormat at +0x11c; bit = 1 << FormatUsage.
+enum { kFormatR32_UInt = 37, kFormatR32_SInt = 41, kUsageRender = 3, kUsageLoadStore = 8 };
+void wisps_fix_metal_format_caps(void) {
+    static int done;
+    if (done++) return;
+    uintptr_t at = player_offset(offsetof(__typeof__(known_players[0]), graphics_caps_ptr));
+    uint8_t *caps = at ? *(uint8_t **)at : NULL;
+    if (!caps) return;
+    uint32_t *usage = (uint32_t *)(caps + 0x11c);
+    if (getenv("WISPS_TRACE_CAPS")) fprintf(stderr, "[bridge] caps %p R32_UInt usage before %#x\n", (void *)caps, usage[kFormatR32_UInt]);
+    usage[kFormatR32_UInt] |= 1u << kUsageRender | 1u << kUsageLoadStore;
+    // Render usage also needs a legacy RenderTextureFormat for the GraphicsFormat (GetDesc(f)+0x20),
+    // and stock 2018.4 has none for R32_UInt. Moon's engine accepts it; use R32_SInt's (RInt).
+    uintptr_t descs = player_offset(offsetof(__typeof__(known_players[0]), format_descs));
+    if (descs) {
+        int32_t *rt_u = (int32_t *)(descs + 0x38 * kFormatR32_UInt + 0x20);
+        int32_t *rt_s = (int32_t *)(descs + 0x38 * kFormatR32_SInt + 0x20);
+        if (getenv("WISPS_TRACE_CAPS")) fprintf(stderr, "[bridge] RT format of R32_UInt %d, R32_SInt %d\n", *rt_u, *rt_s);
+        *rt_u = *rt_s;
+    }
+    fprintf(stderr, "[bridge] Metal caps: R32_UInt usable as a render and random-write target\n");
+}
+
 // ---- crash catcher ---------------------------------------------------------------------
 // On SIGSEGV/SIGBUS/SIGILL/SIGFPE: print the faulting address and the saved-rbp call chain
 // (labelled UnityPlayer.dylib+off / GameAssembly.dll+off / other) on an alternate stack (works

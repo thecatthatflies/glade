@@ -752,9 +752,38 @@ void moon_register_icalls(void (WINAPI *add)(const char *, void *)) {
 
 // Wrap engine icalls whose behaviour Moon's API extends. Returns the replacement (Windows
 // convention) or NULL to register the engine's own function as usual.
-static WINAPI void frame_timings_capture(void) {}
+// Moon's NanoProfiler calls this once a frame, which makes it a handy per-frame hook:
+// WISPS_SCREENSHOT=<png path>@<frame> saves that frame with ScreenCapture.CaptureScreenshot (the
+// window itself can be hidden by Stage Manager or another Space, a screenshot from outside can't).
+static WINAPI void frame_timings_capture(void) {
+    static int frame, at = -1;
+    static const char *path;
+    static char buf[1024];
+    if (at == -1) {
+        const char *env = getenv("WISPS_SCREENSHOT");
+        const char *sep = env ? strrchr(env, '@') : NULL;
+        at = sep ? atoi(sep + 1) : 0;
+        if (sep && (size_t)(sep - env) < sizeof buf) { memcpy(buf, env, sep - env); buf[sep - env] = 0; path = buf; }
+    }
+    if (getenv("WISPS_TRACE_CAPS") && (frame == 1 || frame == 300)) {
+        MAC(fs, bool (*)(int, int), "SystemInfo::IsFormatSupported");
+        fprintf(stderr, "[moon] frame %d: IsFormatSupported(R32_UInt, Render) = %d\n", frame, fs(37, 3));
+    }
+    if (!path || ++frame != at) return;
+    DLL(string_new, void *(WINAPI *)(const char *), "il2cpp_string_new");
+    MAC(capture, void (*)(void *, int, int), "ScreenCapture::CaptureScreenshot");
+    capture(string_new(path), 1, 1);           // superSize 1, StereoScreenCaptureMode.LeftEye
+    fprintf(stderr, "[moon] screenshot of frame %d -> %s\n", frame, path);
+}
 static WINAPI uint32_t frame_timings_latest(uint32_t n, void *timings) { (void)n; (void)timings; return 0; }
+void wisps_fix_metal_format_caps(void);   // bridge.c
+static void (*real_rt_create)(void *);
+static WINAPI void ov_rt_create(void *rt) {
+    wisps_fix_metal_format_caps();             // once, now that the graphics device exists
+    real_rt_create(rt);
+}
 void *moon_wrap_icall(const char *name, void *mac_fn) {
+    if (!strcmp(name, "UnityEngine.RenderTexture::Internal_Create")) { real_rt_create = mac_fn; return (void *)ov_rt_create; }
     // FrameTimingManager has no Metal backend in 2018.4 (CaptureFrameTimings does nothing there,
     // GetLatestTimings returns 0) and with -nographics the stock calls dereference a null device
     // object. Moon's NanoProfiler calls both every frame, so report "no timings".
