@@ -787,6 +787,7 @@ static WINAPI void frame_timings_capture(void) {
     }
 }
 static WINAPI uint32_t frame_timings_latest(uint32_t n, void *timings) { (void)n; (void)timings; return 0; }
+static bool tracing(void);   // frame trace, below
 // ---- culling: Moon's struct layouts <-> stock 2018.4 ---------------------------------------
 // Moon's ScriptableCullingParameters inserts int m_NoCullingMask at 0xC8 (everything after moves
 // 8 bytes) and appends RendererCullingParameters rendererCulling (0xC8 bytes) at 0x624.
@@ -821,6 +822,10 @@ static void (*real_cull)(void *, void *, void *);
 static WINAPI void ov_cull(uint8_t *moon_params, void *render_loop, uint8_t *moon_results) {
     uint8_t params[STOCK_CULLPARAMS] __attribute__((aligned(16)));
     params_moon_to_stock(moon_params, params);
+    int32_t *cull_flags = (int32_t *)(params + 0x1A4);   // stock m_CullingFlags
+    if (tracing()) fprintf(stderr, "[trace %d] cull flags %#x planes %d mask %#x\n", g_frame, *cull_flags,
+                           *(int32_t *)(params + 0xC0), *(int32_t *)(params + 0xC4));
+    if (getenv("WISPS_NO_OCCLUSION")) *cull_flags &= ~2;   // debugging: CullFlag.OcclusionCull off
     void *results[5] = {
         *(void **)(moon_results + 0x00), *(void **)(moon_results + 0x08), *(void **)(moon_results + 0x10),
         *(void **)(moon_results + 0x28), *(void **)(moon_results + 0x30),
@@ -957,13 +962,27 @@ static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *
         }
         os_unfair_lock_unlock(&tab_lock);
         fprintf(stderr, "[trace %d] side table: %zu objects, %zu moon-hidden, %zu disabled by scripts\n", g_frame, n, hidden, user_off);
+        MAC(scene_count, int (*)(void), "SceneManagement.SceneManager::get_sceneCount");
+        MAC(scene_at, void (*)(int, int32_t *), "SceneManagement.SceneManager::GetSceneAt_Injected");
+        MAC(scene_name, void *(*)(int), "SceneManagement.Scene::GetNameInternal");
+        MAC(scene_roots, int (*)(int), "SceneManagement.Scene::GetRootCountInternal");
+        int sc = scene_count();
+        for (int i = 0; i < sc; i++) {
+            int32_t handle = 0; char nm[128];
+            scene_at(i, &handle);
+            utf16_to(scene_name(handle), nm, sizeof nm);
+            fprintf(stderr, "[trace %d] scene %d: %s (%d root objects)\n", g_frame, i, nm, scene_roots(handle));
+        }
     }
     if (tracing()) {
         const int32_t *f = fsettings;          // FilterRenderersSettings: queue min/max, layerMask, renderingLayerMask
         const int32_t *passes = (const int32_t *)((const uint8_t *)draw + 0xE0);   // DrawRendererSettings.shaderPassNames
-        fprintf(stderr, "[trace %d] ctx.DrawRenderers cull %p queue %d..%d layers %#x renderingLayers %#x passes %d %d %d flags %#x\n",
-                g_frame, *(void **)filter, f[0], f[1], f[2], f[3], passes[0], passes[1], passes[2],
-                *(const int32_t *)((const uint8_t *)draw + 0x124));
+        const uint8_t *cr = *(uint8_t **)filter;   // native CullResults: sceneCullingOutput.visible[6] at +0x40
+        int vis[6] = {0};
+        for (int i = 0; cr && i < 6; i++) vis[i] = *(const int32_t *)(cr + 0x40 + 0x10 * i + 8);
+        fprintf(stderr, "[trace %d] ctx.DrawRenderers cull %p visible %d/%d/%d/%d/%d/%d queue %d..%d layers %#x renderingLayers %#x passes %d %d %d flags %#x\n",
+                g_frame, (void *)cr, vis[0], vis[1], vis[2], vis[3], vis[4], vis[5], f[0], f[1], f[2], f[3],
+                passes[0], passes[1], passes[2], *(const int32_t *)((const uint8_t *)draw + 0x124));
     }
     real_draw_renderers(ctx, filter, draw, fsettings);
 }
