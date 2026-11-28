@@ -7,6 +7,9 @@
 // A mod exports:
 //   int  glade_mod_init(const glade_mod_api *api);   required; return 0 to stay loaded
 //   void glade_mod_frame(int frame);                  optional; called once a frame on the main thread
+//   void glade_mod_early(const glade_mod_api *api);  optional; called as soon as the game's code is
+//        loaded, before any of it runs and before IL2CPP starts (no engine or il2cpp calls yet):
+//        the place to patch the game's code, with no other thread running it
 //
 // glade_mod_init runs on the main thread after the first frame, when the game's code and the
 // engine are up. Every pointer the API hands out uses the native (SysV) calling convention.

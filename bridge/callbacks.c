@@ -303,3 +303,15 @@ BRIDGE_EXPORT void il2cpp_shutdown(void) {
     bridge_enter();
     fp();
 }
+
+// ---- startup ---------------------------------------------------------------------------
+// Mods get their early call here: the game's code is loaded (bridge_resolve loads it) but none of
+// it has run, so a mod can patch it with no other thread inside it.
+void glade_mods_early(void);   // mods.c
+BRIDGE_EXPORT void il2cpp_init(const char *domain_name) {
+    static void (WINAPI *fp)(const char *);
+    if (!fp) fp = bridge_resolve("il2cpp_init");
+    glade_mods_early();
+    bridge_enter();
+    fp(domain_name);
+}

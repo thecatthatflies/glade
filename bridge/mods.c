@@ -36,9 +36,17 @@ static void *api_il2cpp(const char *name) {
 
 static int by_name(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
-static void load_all(void) {
+// Opening happens early (glade_mods_early, from il2cpp_init: the game's code is loaded, none of it
+// has run, no other thread runs it), initialising on the first frame.
+typedef struct { char name[128]; void *h; } opened;
+static opened open_mods[MAX_MODS];
+static int nopen, opened_once;
+static glade_mod_api api;
+static char dir[1024], settings[1024];
+
+static void open_all(void) {
+    if (opened_once++) return;
     if (getenv("GLADE_NO_MODS") || getenv("GLADE_ICALL_SIGS")) return;
-    static char dir[1024], settings[1024];
     extern const char *glade_settings_dir(void);   // loader/misc.c (moves the old folder over)
     snprintf(settings, sizeof settings, "%s", glade_settings_dir());
     if (getenv("GLADE_MODS_DIR")) snprintf(dir, sizeof dir, "%s", getenv("GLADE_MODS_DIR"));
@@ -53,7 +61,6 @@ static void load_all(void) {
     }
     closedir(d);
     qsort(names, n, sizeof *names, by_name);
-    static glade_mod_api api;
     api = (glade_mod_api){GLADE_MOD_API_VERSION, api_il2cpp, bridge_mac_icall, mod_log, dir, settings};
     fprintf(stderr, "[mods] %d mod%s in %s\n", n, n == 1 ? "" : "s", dir);
     for (int i = 0; i < n; i++) {
@@ -61,18 +68,34 @@ static void load_all(void) {
         snprintf(path, sizeof path, "%s/%s", dir, names[i]);
         current = names[i];
         void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-        int (*init)(const glade_mod_api *) = h ? (int (*)(const glade_mod_api *))dlsym(h, "glade_mod_init") : NULL;
         if (!h) fprintf(stderr, "[mods] %s: not loaded: %s\n", names[i], dlerror());
-        else if (!init) { fprintf(stderr, "[mods] %s: no glade_mod_init, skipped\n", names[i]); dlclose(h); }
-        else if (init(&api) != 0) { fprintf(stderr, "[mods] %s: its init failed, unloaded\n", names[i]); dlclose(h); }
-        else if (nmods < MAX_MODS) {
-            mod *m = &mods[nmods++];
-            snprintf(m->name, sizeof m->name, "%s", names[i]);
-            m->frame = (void (*)(int))dlsym(h, "glade_mod_frame");
-            fprintf(stderr, "[mods] %s: loaded\n", names[i]);
+        else if (!dlsym(h, "glade_mod_init")) { fprintf(stderr, "[mods] %s: no glade_mod_init, skipped\n", names[i]); dlclose(h); }
+        else if (nopen < MAX_MODS) {
+            void (*early)(const glade_mod_api *) = (void (*)(const glade_mod_api *))dlsym(h, "glade_mod_early");
+            if (early) early(&api);
+            snprintf(open_mods[nopen].name, sizeof open_mods[nopen].name, "%s", names[i]);
+            open_mods[nopen++].h = h;
         }
         current = NULL;
         free(names[i]);
+    }
+}
+
+__attribute__((visibility("default"))) void glade_mods_early(void) { open_all(); }
+
+static void load_all(void) {
+    open_all();                              // if il2cpp_init didn't already
+    for (int i = 0; i < nopen; i++) {
+        current = open_mods[i].name;
+        int (*init)(const glade_mod_api *) = (int (*)(const glade_mod_api *))dlsym(open_mods[i].h, "glade_mod_init");
+        if (init(&api) != 0) { fprintf(stderr, "[mods] %s: its init failed, unloaded\n", open_mods[i].name); dlclose(open_mods[i].h); }
+        else if (nmods < MAX_MODS) {
+            mod *m = &mods[nmods++];
+            snprintf(m->name, sizeof m->name, "%s", open_mods[i].name);
+            m->frame = (void (*)(int))dlsym(open_mods[i].h, "glade_mod_frame");
+            fprintf(stderr, "[mods] %s: loaded\n", open_mods[i].name);
+        }
+        current = NULL;
     }
 }
 

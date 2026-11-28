@@ -27,11 +27,13 @@ static void check_entry(cpu_t *c) {
             (unsigned long long)ra);
 }
 
-int glade_mod_init(const glade_mod_api *api) {
+// The patching happens in glade_mod_early, before any of the game's code runs: patching a function
+// while another thread executes its first bytes runs half-written code.
+void glade_mod_early(const glade_mod_api *api) {
     say = api->log;
     // Let the loader's exception unwinder see through calls from lifted into original code.
     uint64_t (**fixup)(uint64_t, uint64_t) = dlsym(RTLD_DEFAULT, "glade_seh_return_fixup");
-    if (!fixup) { say("the bridge has no exception unwinder hook; not patching"); return 1; }
+    if (!fixup) { say("the bridge has no exception unwinder hook; not patching"); return; }
     *fixup = rt_return_fixup;
     // PATCH_RANGE="lo:hi" patches only patch_list[lo..hi), PATCH_SKIP="i,j,..." leaves those out:
     // for bisecting (tools/recomp/find_culprit.py).
@@ -49,7 +51,7 @@ int glade_mod_init(const glade_mod_api *api) {
             if (i < patch_count && rt_patch(patch_list[i], getenv("GLADE_RT_CHECK") ? check_entry : rt_lookup(patch_list[i])) == 0) n++;
         }
         say("%u of %u functions now run lifted code (%u lifted in all)", n, patch_count, lifted_count);
-        return 0;
+        return;
     }
     for (unsigned i = lo; i < hi; i++) {
         int skipped = 0;
@@ -58,6 +60,10 @@ int glade_mod_init(const glade_mod_api *api) {
         if (!skipped && rt_patch(patch_list[i], getenv("GLADE_RT_CHECK") ? check_entry : rt_lookup(patch_list[i])) == 0) n++;
     }
     say("%u of %u functions now run lifted code (%u lifted in all)", n, patch_count, lifted_count);
+    }
+
+int glade_mod_init(const glade_mod_api *api) {
+    (void)api;
     return 0;
 }
 
