@@ -753,29 +753,82 @@ void moon_register_icalls(void (WINAPI *add)(const char *, void *)) {
 // Wrap engine icalls whose behaviour Moon's API extends. Returns the replacement (Windows
 // convention) or NULL to register the engine's own function as usual.
 // Moon's NanoProfiler calls this once a frame, which makes it a handy per-frame hook:
-// WISPS_SCREENSHOT=<png path>@<frame> saves that frame with ScreenCapture.CaptureScreenshot (the
-// window itself can be hidden by Stage Manager or another Space, a screenshot from outside can't).
+// WISPS_SCREENSHOT=<png path>@<frame>[,<frame>...] saves those frames with
+// ScreenCapture.CaptureScreenshot ("%d" in the path becomes the frame number). The window itself
+// can be hidden by Stage Manager or another Space; a screenshot from outside can't see it.
 static WINAPI void frame_timings_capture(void) {
-    static int frame, at = -1;
-    static const char *path;
-    static char buf[1024];
-    if (at == -1) {
+    static int frame, parsed, frames[64], nframes;
+    static char path[1024];
+    if (!parsed) {
+        parsed = 1;
         const char *env = getenv("WISPS_SCREENSHOT");
         const char *sep = env ? strrchr(env, '@') : NULL;
-        at = sep ? atoi(sep + 1) : 0;
-        if (sep && (size_t)(sep - env) < sizeof buf) { memcpy(buf, env, sep - env); buf[sep - env] = 0; path = buf; }
+        if (sep && (size_t)(sep - env) < sizeof path) {
+            memcpy(path, env, sep - env);
+            for (const char *q = sep + 1; *q && nframes < 64; q = strchr(q, ',') ? strchr(q, ',') + 1 : "")
+                frames[nframes++] = atoi(q);
+        }
     }
     if (getenv("WISPS_TRACE_CAPS") && (frame == 1 || frame == 300)) {
         MAC(fs, bool (*)(int, int), "SystemInfo::IsFormatSupported");
         fprintf(stderr, "[moon] frame %d: IsFormatSupported(R32_UInt, Render) = %d\n", frame, fs(37, 3));
     }
-    if (!path || ++frame != at) return;
-    DLL(string_new, void *(WINAPI *)(const char *), "il2cpp_string_new");
-    MAC(capture, void (*)(void *, int, int), "ScreenCapture::CaptureScreenshot");
-    capture(string_new(path), 1, 1);           // superSize 1, StereoScreenCaptureMode.LeftEye
-    fprintf(stderr, "[moon] screenshot of frame %d -> %s\n", frame, path);
+    ++frame;
+    for (int i = 0; i < nframes; i++) {
+        if (frames[i] != frame) continue;
+        char file[1100];
+        snprintf(file, sizeof file, path, frame);
+        DLL(string_new, void *(WINAPI *)(const char *), "il2cpp_string_new");
+        MAC(capture, void (*)(void *, int, int), "ScreenCapture::CaptureScreenshot");
+        capture(string_new(file), 1, 1);       // superSize 1, StereoScreenCaptureMode.LeftEye
+        fprintf(stderr, "[moon] screenshot of frame %d -> %s\n", frame, file);
+    }
 }
 static WINAPI uint32_t frame_timings_latest(uint32_t n, void *timings) { (void)n; (void)timings; return 0; }
+// ---- culling: Moon's struct layouts <-> stock 2018.4 ---------------------------------------
+// Moon's ScriptableCullingParameters inserts int m_NoCullingMask at 0xC8 (everything after moves
+// 8 bytes) and appends RendererCullingParameters rendererCulling (0xC8 bytes) at 0x624.
+// Moon's CullResults inserts visibleRendererCategories and onRendererCategoriesReady at 0x18, so
+// visibleRenderers and cullResults move from 0x18/0x20 to 0x28/0x30. The stock player reads and
+// writes its own layouts, so both culling calls go through stock-layout copies.
+// TODO: Moon's native culling also sorts visible renderers into rendererCulling's categories
+// (by Renderer.m_CullingCategoryMask) and depth slices; categories stay empty for now.
+enum { STOCK_CULLPARAMS = 0x620, MOON_NOCULL = 0xC8, MOON_REST = 0xD0, STOCK_REST = 0xC8, REST_LEN = 0x61C - 0xC8,
+       MOON_RENDERER_CULLING = 0x624, RENDERER_CULLING_LEN = 0xC8 };
+static void params_moon_to_stock(const uint8_t *moon, uint8_t *stock) {
+    memset(stock, 0, STOCK_CULLPARAMS);
+    memcpy(stock, moon, MOON_NOCULL);
+    memcpy(stock + STOCK_REST, moon + MOON_REST, REST_LEN);
+}
+static bool (*real_get_cull_params)(void *, bool, void *, int);
+static WINAPI bool ov_get_cull_params(void *camera, bool stereo, uint8_t *moon, int size) {
+    uint8_t stock[STOCK_CULLPARAMS] __attribute__((aligned(16)));
+    memset(stock, 0, sizeof stock);
+    bool ok = real_get_cull_params(camera, stereo, stock, STOCK_CULLPARAMS);
+    if (size < MOON_RENDERER_CULLING + RENDERER_CULLING_LEN) {
+        fprintf(stderr, "[moon] ScriptableCullingParameters is %d bytes, expected Moon's %d\n", size, MOON_RENDERER_CULLING + RENDERER_CULLING_LEN);
+        return false;
+    }
+    memset(moon, 0, size);
+    memcpy(moon, stock, MOON_NOCULL);
+    *(int32_t *)(moon + MOON_NOCULL) = cam_get_no_cull(camera);
+    memcpy(moon + MOON_REST, stock + STOCK_REST, REST_LEN);
+    return ok;
+}
+static void (*real_cull)(void *, void *, void *);
+static WINAPI void ov_cull(uint8_t *moon_params, void *render_loop, uint8_t *moon_results) {
+    uint8_t params[STOCK_CULLPARAMS] __attribute__((aligned(16)));
+    params_moon_to_stock(moon_params, params);
+    void *results[5] = {
+        *(void **)(moon_results + 0x00), *(void **)(moon_results + 0x08), *(void **)(moon_results + 0x10),
+        *(void **)(moon_results + 0x28), *(void **)(moon_results + 0x30),
+    };
+    real_cull(params, render_loop, results);
+    memcpy(moon_results, results, 3 * sizeof(void *));
+    *(void **)(moon_results + 0x28) = results[3];
+    *(void **)(moon_results + 0x30) = results[4];
+}
+
 void wisps_fix_metal_format_caps(void);   // bridge.c
 static void (*real_rt_create)(void *);
 static WINAPI void ov_rt_create(void *rt) {
@@ -784,6 +837,12 @@ static WINAPI void ov_rt_create(void *rt) {
 }
 void *moon_wrap_icall(const char *name, void *mac_fn) {
     if (!strcmp(name, "UnityEngine.RenderTexture::Internal_Create")) { real_rt_create = mac_fn; return (void *)ov_rt_create; }
+    if (!strcmp(name, "UnityEngine.Experimental.Rendering.CullResults::GetCullingParameters_Internal")) {
+        real_get_cull_params = mac_fn; return (void *)ov_get_cull_params;
+    }
+    if (!strcmp(name, "UnityEngine.Experimental.Rendering.CullResults::Internal_Cull_Injected")) {
+        real_cull = mac_fn; return (void *)ov_cull;
+    }
     // FrameTimingManager has no Metal backend in 2018.4 (CaptureFrameTimings does nothing there,
     // GetLatestTimings returns 0) and with -nographics the stock calls dereference a null device
     // object. Moon's NanoProfiler calls both every frame, so report "no timings".
