@@ -510,3 +510,13 @@ also from playing: the options menu now offers every display mode macos has up t
 native size, plus the fullscreen area's exact size below the notch (3600x2262 on a 14" macbook
 pro in "more space"), which renders with no scaling by the player. the bars above and below the
 picture on a 16:10 screen are the game's own 16:9 framing (`MaintainAspectRatio`).
+
+### 2026-11-28: 16:10 screens fill, checked by eye
+the bars above and below on a 16:10 mac screen came from `MaintainAspectRatio.LateUpdate`, which
+clamps the screen's aspect to [16:9, 2.389:1] and boxes its camera to the clamped value. the
+bridge nops the jump that applies the 16:9 floor (only if the bytes match 1.0.8978.0), and widens
+`Camera.set_fieldOfView` for aspects under 16:9 so the view keeps a 16:9 screen's width and gains
+a little height ("vert+"): the menus and hud, which are part of the scene, stay whole. it follows
+the window every frame. confirmed in play at 3600x2262 on a 14" macbook pro: fills the screen, no
+stretching, menus whole. `GLADE_LETTERBOX=1` brings the bars back. (a first attempt that forced
+the cameras' viewports full screen stretched the game's finished 16:9 image instead.)
