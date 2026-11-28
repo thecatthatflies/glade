@@ -538,3 +538,18 @@ area's own width, 3600x2025 on that macbook, drawn 1:1 with the game's bars abov
   lift (was 96%).
 - whole game now: 130,902 lifted, 129,168 patched. it gets past the old crash and stops at a new
   one at startup (a null read in one lifted function); bisecting.
+
+### 2026-11-28: the whole game boots on recompiled code (headless)
+three more lifter/runtime bugs, each found by minimising the whole-game run to one function:
+- a test subset only controlled which entry points were patched; calls between lifted functions
+  still used every lifted version. a subset now means exactly those functions run lifted.
+- r10 and r11: scratch in the windows convention, but msvc's whole-program optimisation keeps
+  values in them across calls to its own functions it knows leave them alone. the runtime zeroed
+  them, passed its own state pointer in r11, and the patch stub clobbered both. now nothing
+  touches them: a 14-byte `jmp [rip]` stub to a per-function trampoline that pushes the lifted
+  function, and call_native passes every register through.
+- a call's return address came from the next kept instruction after dropping int3 padding, so a
+  function ending in a call that never returns (il2cpp's throw helper) pushed an address one byte
+  past itself, outside its unwind info, and exceptions thrown from it went unhandled.
+with all 129,168 patchable functions lifted the game got through startup and scene loading
+headless before the last one; rebuilding and rerunning with that fix.
