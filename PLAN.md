@@ -525,3 +525,16 @@ update: 16:10 is dropped for now. the fill above made the world right but the me
 laid out for 16:9 and stayed cut off; doing it properly means reworking the game's ui. the
 patches are gone and the options menu offers 16:9 sizes only (the widest is the fullscreen
 area's own width, 3600x2025 on that macbook, drawn 1:1 with the game's bars above and below).
+
+### 2026-11-28: functions in pieces, and honest bisecting
+- the earlier bisects disagreed because a freshly built 1.2 gb patch mod can take minutes to load
+  (rosetta translates it ahead of time on first use) and "no crash before the timeout" counted as
+  clean. a run now only counts as clean after the mod has patched. patching moved to a new early
+  mod hook (`glade_mod_early`, before any game code runs).
+- the real bug: msvc splits some functions into several .pdata pieces (10,846 later pieces in
+  3,133 functions) and the lifter took a jump into another piece for a tail call, which broke the
+  frame whenever that piece was still original code. functions are now lifted whole, with all
+  their pieces, and a jump out of a function must land on a function entry. 98.7% of functions
+  lift (was 96%).
+- whole game now: 130,902 lifted, 129,168 patched. it gets past the old crash and stops at a new
+  one at startup (a null read in one lifted function); bisecting.
