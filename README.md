@@ -36,25 +36,17 @@ Not yet: graphics output, audio (Wwise), controllers, saves, and the planned ins
 
 ## What you need
 
-- A Mac with Rosetta 2 (Apple Silicon) or an Intel Mac. Developed on macOS 27.
-- Apple's Command Line Tools (`xcode-select --install`), Python 3 and CMake.
-- About 15 GB free: 11 GB for the game, 1.2 GB for the unpacked Unity packages, about 1 GB
-  for the Metal shader data. The converted data is APFS-cloned from your install, so it takes
-  almost no extra space.
-- Your own copy of the game: the Microsoft Store / Xbox app PC version, package
-  `Microsoft.Patagonia` 1.0.8978.0. The Xbox app installs it as a plain folder of readable files
-  (with `GameAssembly.dll` and `oriandthewillofthewisps-pc_Data`); copy that folder to your Mac.
-  Before anything is built, `tools/check_game.py` checks your copy: the game code
-  (`GameAssembly.dll`, `global-metadata.dat`) must be readable as it is on disk and match the
-  supported version by SHA-256. Encrypted or protected installs are not
-  supported, and nothing here decrypts or works around copy protection. Other versions (such as
-  Steam) are untested; `WISPS_ALLOW_UNTESTED=1` lets you try one anyway.
-- From [Unity's download archive](https://unity.com/releases/editor/archive), version
-  **2018.4.24f1**: the macOS editor installer (`Unity-2018.4.24f1.pkg`) and Mac Build Support
-  (IL2CPP) (`UnitySetup-Mac-IL2CPP-Support-for-Editor-2018.4.24f1.pkg`). They are only unpacked,
-  never installed.
+- A Mac with Rosetta 2 (Apple Silicon) or an Intel Mac (developed on macOS 27), the Command Line
+  Tools (`xcode-select --install`), Python 3, CMake, and about 15 GB free.
+- Your own copy of the Microsoft Store / Xbox app PC version, 1.0.8978.0: the plain folder the
+  Xbox app installs, copied to your Mac. `tools/check_game.py` checks it before anything is built
+  (readable files, SHA-256). Encrypted or protected installs aren't supported. Steam is untested;
+  `WISPS_ALLOW_UNTESTED=1` tries anyway.
+- Unity **2018.4.24f1** from [Unity's download archive](https://unity.com/releases/editor/archive):
+  the macOS editor installer and Mac Build Support (IL2CPP). Only unpacked, never installed.
 
-## Build it by hand (for development)
+<details>
+<summary>Build it by hand (for developers)</summary>
 
 ```sh
 # Unity 2018.4.24f1, unpacked (not installed)
@@ -81,8 +73,9 @@ tools/make_app.sh
 build/WotW.app/Contents/MacOS/UnityPlayer -batchmode -nographics -logFile -
 ```
 
-`build/` is generated from your copy of the game and git-ignored; never commit it, and never
-share `build/WotW.app` (it holds converted game data and Unity's player).
+`build/` is generated from your copy of the game and git-ignored. Never commit or share it.
+
+</details>
 
 ## Legal
 
