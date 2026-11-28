@@ -196,3 +196,15 @@ notifications, COM), SETUPAPI (device enumeration), and loads XAudio2 at runtime
 loader multi-module (TLS slot per module, `gs:` patching, SEH `.pdata` lookup across modules,
 LoadLibrary of real plugin DLLs), let XAudio2 fail at first so Wwise runs silent, then emulate
 XAudio2 on CoreAudio for sound.
+
+### 2026-11-28: Wwise runs (silent)
+The game's own `AkSoundEngine.dll` (Wwise 2019.1.7) now loads through the PE loader, which became
+multi-module (per-module TLS, gs patching, SEH lookup, module handles). DllMain succeeds, Wwise
+initialises without an output device (XAudio2 reported as absent), and all Wwise exceptions are
+gone. The game runs at about 240 fps on an M3 Pro (Rosetta), but it stays in the logo intro:
+from frame 1,600 to 12,000 the same scenes are loaded (`introLogos`, `wotwTitleScreen`,
+`prologueMaster`, `kuFlyAway`), 5 renderers are visible, no exceptions, white screen. Candidates:
+a Moon timeline that never advances (the intro is `IntroLogosSkip.MoonStudiosLogoTimeline`), or
+the title screen waiting on Xbox saves / sign-in (`TitleScreenManager.WaitingForSaveGameScreen`,
+`LiveSignInScreen`). Next: a watcher that prints managed state (static fields, the title screen's
+current screen, timeline times) through the IL2CPP API.
