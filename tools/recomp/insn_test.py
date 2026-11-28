@@ -87,12 +87,17 @@ def main():
             entries.append(f'  {{"t_{i}", lifted_{i}, "{case.replace(chr(10), "; ")}"}},\n')
         except lift.Unsupported as e:
             print(f"not lifted: {case.replace(chr(10), '; ')}: {e}")
+    # _helper, lifted too and registered as a slid image's table (rt_add_image): lifted calls to it
+    # then go lifted to lifted, through the runtime's lookup by unslid address.
+    hva = addr["_helper"]
+    lifted.append(lift.lift_function(lib, hva, min(x for x in starts + [m.text[1]] if x > hva), slide="insn_slide"))
+    table = f"const lifted_entry insn_lifted[] = {{{{0x{hva:x}ull, f_{hva:x}}}}};\n"
     src = os.path.join(OUT, "lifted_tests.c")
     with open(src, "w") as f:
         f.write('#include "recomp.h"\nuint64_t insn_slide;\n' + f"const uint64_t insn_t0_va = 0x{addr['_t_0']:x}ull;\n" + "".join(lifted))
         f.write("typedef struct { const char *name; lifted_fn fn; const char *text; } insn_test;\n")
         f.write("const insn_test insn_tests[] = {\n" + "".join(entries) + "};\n")
-        f.write(f"const unsigned insn_test_count = {len(entries)};\n")
+        f.write(f"const unsigned insn_test_count = {len(entries)};\n" + table)
     rt = os.path.join(HERE, "rt")
     exe = os.path.join(OUT, "insn_test")
     subprocess.run(["clang", "-arch", "x86_64", "-O1", "-w", f"-I{rt}", src, os.path.join(rt, "insn_main.c"),

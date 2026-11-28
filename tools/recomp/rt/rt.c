@@ -65,23 +65,49 @@ uint64_t rt_return_fixup(uint64_t rip, uint64_t rsp) {
 // calls between lifted functions, not just for entries from original code.
 const unsigned char *rt_enabled;
 
-static const lifted_entry *table;
-static unsigned table_count;
-void rt_set_table(const lifted_entry *t, unsigned count) { table = t; table_count = count; }
+// The images with lifted code: GameAssembly (set first, by rt_set_table) and any image dyld
+// slides, whose table is keyed by its unslid addresses (rt_add_image).
+typedef struct { uint64_t slide, lo, hi; const lifted_entry *table; unsigned count; } rt_image;
+static rt_image images[4];
+static unsigned nimages;
 
-long rt_index(uint64_t va) {
-    unsigned lo = 0, hi = table_count;
-    while (lo < hi) {
-        unsigned mid = (lo + hi) / 2;
-        if (table[mid].va < va) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo < table_count && table[lo].va == va ? (long)lo : -1;
+static void set_image(unsigned k, uint64_t slide, const lifted_entry *t, unsigned count) {
+    images[k] = (rt_image){slide, count ? t[0].va : 1, count ? t[count - 1].va : 0, t, count};
+}
+void rt_set_table(const lifted_entry *t, unsigned count) {
+    set_image(0, 0, t, count);
+    if (!nimages) nimages = 1;
+}
+int rt_add_image(uint64_t slide, const lifted_entry *t, unsigned count) {
+    if (nimages == 0) nimages = 1;           // slot 0 stays GameAssembly's
+    if (nimages == sizeof images / sizeof *images) return -1;
+    set_image(nimages++, slide, t, count);
+    return 0;
 }
 
+static long find(const rt_image *im, uint64_t va) {
+    unsigned lo = 0, hi = im->count;
+    while (lo < hi) {
+        unsigned mid = (lo + hi) / 2;
+        if (im->table[mid].va < va) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < im->count && im->table[lo].va == va ? (long)lo : -1;
+}
+
+// Index into GameAssembly's table (the patch mod's subsets and rt_enabled are about it).
+long rt_index(uint64_t va) { return find(&images[0], va); }
+
 lifted_fn rt_lookup(uint64_t va) {
-    long i = rt_index(va);
-    return i >= 0 && (!rt_enabled || rt_enabled[i]) ? table[i].fn : 0;
+    for (unsigned k = 0; k < nimages; k++) {
+        const rt_image *im = &images[k];
+        uint64_t v = va - im->slide;
+        if (v < im->lo || v > im->hi) continue;
+        long i = find(im, v);
+        if (i < 0) return 0;
+        return k || !rt_enabled || rt_enabled[i] ? im->table[i].fn : 0;
+    }
+    return 0;
 }
 
 void rt_call(cpu_t *c, uint64_t target) {

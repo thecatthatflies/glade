@@ -161,3 +161,6 @@ extern const unsigned lifted_count;
 // itself, so it can live in a library of its own that the lifted code links against (the
 // whole game's lifted code is split over several libraries; see patchrun.py).
 void rt_set_table(const lifted_entry *table, unsigned count);
+// Another image with lifted code, one dyld slides (UnityPlayer.dylib): its table is keyed by the
+// image's own addresses, and `slide` is where dyld put it relative to those.
+int rt_add_image(uint64_t slide, const lifted_entry *table, unsigned count);

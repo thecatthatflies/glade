@@ -70,6 +70,8 @@ int main(int argc, char **argv) {
     extern uint64_t insn_slide;
     extern const uint64_t insn_t0_va;
     insn_slide = (uint64_t)(uintptr_t)dlsym(lib, "t_0") - insn_t0_va;   // where dyld put the library
+    extern const lifted_entry insn_lifted[];
+    rt_add_image(insn_slide, insn_lifted, 1);
     int failed = 0;
     for (unsigned t = 0; t < insn_test_count; t++) {
         const insn_test *it = &insn_tests[t];
