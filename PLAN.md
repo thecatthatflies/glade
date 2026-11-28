@@ -374,3 +374,11 @@ XInput is backed by GameController.framework (`loader/xinput.m`): up to four ext
 controllers, buttons by position, triggers, sticks, background monitoring. Verified with a fake
 pad (`WISPS_FAKE_PAD`): the game's analog input follows it and Ori moves. Untested on real
 hardware; rumble is dropped for now.
+
+### 2026-11-28: frame rate and resolution (roadmap step 6)
+The game's own settings cover these on macOS: `GameSettings` holds a target frame rate (201 by
+default), vsync, dynamic resolution with a target of 62 fps, a PC quality/performance mode and a
+display scale, and the Mac player honours them. A plain launch (no arguments) goes fullscreen at
+the display's native resolution, no Unity resolution dialog; the title screen runs at about
+180 fps there with dynamic resolution on. Still open in step 6: checking every option in the
+game's menus on macOS, ultrawide, and mod support.
