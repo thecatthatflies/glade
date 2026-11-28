@@ -22,6 +22,8 @@ A Shader's compiled programs live in one LZ4 block (Shader.compressedBlob). Deco
             kind 0 (texture): int32 bindPoint (t#), int32 samplerBindPoint (s#, -1 = none),
                               int32 dimension*2 | multisampled
             kind 1 (cbuffer): int32 bindPoint (b#), int32 unused
+            kind 2 (structured buffer): int32 bindPoint (t#), int32 unused
+            kind 4 (standalone sampler, often unnamed): int32 bindPoint (s#), int32 packed state
 
 Strings are int32 length + bytes, padded to 4 bytes. Everything is little-endian.
 """
@@ -52,7 +54,7 @@ class ConstantBuffer:
 @dataclass
 class Resource:
     name: str
-    kind: str        # "texture" or "cbuffer"
+    kind: str        # "texture", "cbuffer", "buffer" or "sampler"
     bind_point: int
     sampler: int = -1
     dimension: int = 0   # Unity TextureDimension: 2 = 2D, 3 = 3D, 4 = Cube, 5 = 2DArray, 6 = CubeArray
@@ -126,6 +128,12 @@ def parse_entry(data, off, length):
         elif kind == 1:
             bind, _unused = r.i32(), r.i32()
             resources.append(Resource(name, "cbuffer", bind))
+        elif kind == 2:
+            bind, _unused = r.i32(), r.i32()
+            resources.append(Resource(name, "buffer", bind))
+        elif kind == 4:
+            bind, state = r.i32(), r.i32()
+            resources.append(Resource(name or f"sampler_s{bind}", "sampler", bind, sampler=bind, dimension=state))
         else:
             raise ValueError(f"unknown resource kind {kind} for {name}")
     if r.p != r.end:

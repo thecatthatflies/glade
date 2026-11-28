@@ -12,3 +12,9 @@ loader/test_teb
 *.dSYM/
 tools/dxbc2metal/dxbc2metal
 __pycache__/
+build/
+bridge/GameAssembly.dylib
+bridge/test_dylib
+bridge/icall_thunks.c
+bridge/il2cpp_forward.c
+bridge/typed_icalls.c

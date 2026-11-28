@@ -94,7 +94,12 @@ WINAPI BOOL s_CloseHandle(void *h) {
 }
 WINAPI BOOL s_DuplicateHandle(void *sp, void *src, void *tp, void **dst, DWORD access, BOOL inherit, DWORD opts) {
     (void)sp; (void)tp; (void)access; (void)inherit; (void)opts;
-    if ((intptr_t)src == -1 || (intptr_t)src == -2) { *dst = src; return TRUE; }   // pseudo handles
+    if ((intptr_t)src == -2) {   // GetCurrentThread(): make a real handle for this thread
+        extern void *threads_handle_for_current(void);
+        *dst = threads_handle_for_current();
+        return *dst != NULL;
+    }
+    if ((intptr_t)src == -1) { *dst = src; return TRUE; }   // GetCurrentProcess()
     pthread_mutex_lock(&big);
     kobj *o = handle_get(src);
     if (!o) { pthread_mutex_unlock(&big); set_err(6); return FALSE; }

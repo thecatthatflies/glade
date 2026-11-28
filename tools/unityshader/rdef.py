@@ -13,7 +13,8 @@ Layout follows D3D11 reflection (what HLSLcc's reflect.cpp reads):
 import struct
 
 # D3D_SHADER_INPUT_TYPE
-SIT_CBUFFER, SIT_TEXTURE, SIT_SAMPLER = 0, 2, 3
+SIT_CBUFFER, SIT_TEXTURE, SIT_SAMPLER, SIT_STRUCTURED = 0, 2, 3, 5
+RETURN_MIXED, SRV_DIM_BUFFER = 6, 1
 # D3D_SRV_DIMENSION, keyed by Unity TextureDimension
 SRV_DIM = {2: 4, 3: 8, 4: 9, 5: 5, 6: 10}   # 2D, 3D, Cube, 2DArray, CubeArray
 SRV_DIM_MS = {2: 6, 5: 7}                    # 2DMS, 2DMSArray
@@ -45,11 +46,17 @@ def build_rdef(sub, shader_version):
             samplers[t.sampler] = "sampler" + t.name
 
     bindings = []  # (name, type, return, dim, samples, bind, count, flags)
+    for r in sub.resources:   # standalone samplers (kind 4) own their slot
+        if r.kind == "sampler" and r.bind_point not in samplers:
+            samplers[r.bind_point] = r.name
     for s in sorted(samplers):
         bindings.append((samplers[s], SIT_SAMPLER, 0, 0, 0, s, 1, 0))
     for t in textures:
         dim = (SRV_DIM_MS if t.multisampled else SRV_DIM).get(t.dimension, 4)
         bindings.append((t.name, SIT_TEXTURE, RETURN_FLOAT, dim, 0xFFFFFFFF, t.bind_point, 1, SIF_TEXTURE_COMPONENTS))
+    for r in sub.resources:
+        if r.kind == "buffer":   # StructuredBuffer SRV; stride comes from the dcl in SHDR
+            bindings.append((r.name, SIT_STRUCTURED, RETURN_MIXED, SRV_DIM_BUFFER, 0, r.bind_point, 1, 0))
     for r in cb_res:
         bindings.append((r.name, SIT_CBUFFER, 0, 0, 0, r.bind_point, 1, 0))
 

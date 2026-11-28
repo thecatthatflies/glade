@@ -1,5 +1,6 @@
 // Locale, OS version, environment, process, console, COM, crypto, shell folders, sockets
 // placeholders: the rest of what GameAssembly.dll imports.
+#include "quiet_exit.h"
 #include <ctype.h>
 #include <pthread.h>
 #include <limits.h>
@@ -216,26 +217,11 @@ WINAPI DWORD s_GetNetworkParams(void *info, DWORD *len) { (void)info; (void)len;
 //   [0] magic 0x19930520, [1] exception object, [2] ThrowInfo, [3] image base (x64 RVAs).
 // Decode the thrown type's name so we know what the runtime is complaining about.
 extern uint8_t *pe_image_base_for_diag;
-WINAPI void s_RaiseException(DWORD code, DWORD flags, DWORD n, const uintptr_t *args) {
-    if (code == 0x406D1388 && n >= 3 && args[0] == 0x1000) {
-        // MS_VC_EXCEPTION "set thread name" (THREADNAME_INFO: type, name, thread id, flags).
-        // Only debuggers handle it; the caller's __except swallows it. Apply the name, return.
-        if ((int32_t)args[2] == -1 && args[1]) pthread_setname_np((const char *)args[1]);
-        return;
-    }
-    fprintf(stderr, "\n[exc] RaiseException code=%#x flags=%#x nparams=%u (called from image+%#lx)\n", code, flags, n,
-            (unsigned long)((uintptr_t)__builtin_return_address(0) - (uintptr_t)pe_image_base_for_diag));
-    if (code == 0xE06D7363 && n >= 4) {
-        uint8_t *base = (uint8_t *)args[3];
-        const int32_t *ti = (const int32_t *)args[2];
-        const int32_t *cta = (const int32_t *)(base + ti[3]);
-        for (int i = 0; i < cta[0]; i++) {
-            const int32_t *ct = (const int32_t *)(base + cta[1 + i]);
-            const char *name = (const char *)(base + ct[1]) + 16;
-            fprintf(stderr, "[exc]   catchable type %d: %s\n", i, name);
-        }
-        // il2cpp::vm::Exception / Il2CppExceptionWrapper hold a managed exception; print its message if there.
-    }
-    fflush(stderr);
-    abort();
+// RaiseException and the Rtl* unwind API: see seh.c / seh_asm.S.
+
+// IL2CPP asks for the native call stack when it builds a managed exception's stack trace.
+// Windows x64 code has no frame-pointer chain to walk (it uses .pdata unwinding), so report no
+// frames for now: exceptions still work, their StackTrace is just empty.
+WINAPI uint16_t s_RtlCaptureStackBackTrace(DWORD skip, DWORD count, void **frames, DWORD *hash) {
+    (void)skip; (void)count; (void)frames; if (hash) *hash = 0; return 0;
 }

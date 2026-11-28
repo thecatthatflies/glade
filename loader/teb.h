@@ -27,5 +27,7 @@ int teb_init_process(pe_image *img);
 uint8_t *teb_current(void);
 // The image's TLS callbacks (DLL_THREAD_ATTACH etc.), for the thread shims.
 void teb_run_tls_callbacks(uint32_t reason);
+// After DllMain: from now on, a thread's first teb_current() also runs DLL_THREAD_ATTACH.
+void teb_mark_process_ready(void);
 // Patch gs loads in [code, code+len). Exposed for tests. Thunks are placed near `code`.
 int teb_patch_gs(uint8_t *code, size_t len, int *unhandled);

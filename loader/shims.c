@@ -13,6 +13,7 @@
 #include <strings.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include "sync.h"
@@ -44,6 +45,8 @@ static size_t utf8_to_utf16(const char *s, WCHAR *out, size_t cap) {
     if (out && cap) out[n < cap ? n : cap - 1] = 0;
     return n;
 }
+
+const pe_image *shims_image(void) { return self_img; }
 
 void shims_set_module(const pe_image *img, const char *path) {
     self_img = img;
@@ -182,9 +185,46 @@ static WINAPI DWORD s_GetModuleFileNameW(void *mod, WCHAR *buf, DWORD size) {
     return (DWORD)n;
 }
 WINAPI DWORD s_GetModuleFileNameW_export(void *mod, WCHAR *buf, DWORD size) { return s_GetModuleFileNameW(mod, buf, size); }
+// ---- game plugin stand-ins --------------------------------------------------------------
+// Windows plugins the game P/Invokes (Wwise, Xbox GDK, video, Chromium...) can't load on Mac.
+// LoadLibrary returns a stand-in module; every function looked up on it is a shared stub that
+// returns 0 (S_OK for the Xbox SDK's HRESULTs, NULL for pointers, "false" for flags).
+// Lookups are logged once each so we can see which plugin features the game uses.
+#define PLUGIN_BASE 0x7FE00000u
+#define MAX_PLUGINS 64
+static char plugin_names[MAX_PLUGINS][128];
+static int plugin_count;
+static void *ret0_stub;
+static void *plugin_handle(const char *name) {
+    for (int i = 0; i < plugin_count; i++)
+        if (!strcasecmp(plugin_names[i], name)) return (void *)(uintptr_t)(PLUGIN_BASE + 0x1000u * (unsigned)i);
+    if (plugin_count >= MAX_PLUGINS) return NULL;
+    snprintf(plugin_names[plugin_count], 128, "%s", name);
+    fprintf(stderr, "[plugin] %s -> stand-in module (all functions return 0)\n", name);
+    return (void *)(uintptr_t)(PLUGIN_BASE + 0x1000u * (unsigned)plugin_count++);
+}
+static void *plugin_proc(void *mod, const char *name) {
+    uintptr_t i = ((uintptr_t)mod - PLUGIN_BASE) / 0x1000u;
+    if (!ret0_stub) {
+        uint8_t *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        p[0] = 0x31; p[1] = 0xC0;        // xor eax, eax
+        p[2] = 0x0F; p[3] = 0x57; p[4] = 0xC0;   // xorps xmm0, xmm0 (float returns = 0.0)
+        p[5] = 0xC3;                      // ret
+        mprotect(p, 4096, PROT_READ | PROT_EXEC);
+        ret0_stub = p;
+    }
+    fprintf(stderr, "[plugin] %s!%s -> returns 0\n", i < (uintptr_t)plugin_count ? plugin_names[i] : "?", name);
+    return ret0_stub;
+}
+static int is_plugin_handle(void *mod) {
+    uintptr_t v = (uintptr_t)mod;
+    return v >= PLUGIN_BASE && v < PLUGIN_BASE + 0x1000u * MAX_PLUGINS;
+}
+
 static WINAPI void *s_GetProcAddress(void *mod, const char *name) {
     if ((uintptr_t)name < 0x10000) { set_last_error(127); return NULL; }   // by ordinal
     if (self_img && mod == self_img->base) return pe_export(self_img, name);
+    if (is_plugin_handle(mod)) return plugin_proc(mod, name);
     for (const pe_shim *s = win32_shims; s->name; s++) if (!strcmp(s->name, name)) return s->fn;
     fprintf(stderr, "[shim] GetProcAddress(%s) -> NULL\n", name);
     set_last_error(127);
@@ -201,7 +241,12 @@ static WINAPI void *s_LoadLibraryExW(const WCHAR *name, void *file, DWORD flags)
     for (int i = 0; ours[i]; i++) if (!strncasecmp(n, ours[i], strlen(ours[i]))) is_ours = 1;
     if (is_ours)
         return (void *)(intptr_t)0x7FF00000;
-    fprintf(stderr, "[shim] LoadLibrary(%s) -> NULL (not supported yet)\n", n);
+    // Anything else is a game plugin: hand back a stand-in (see plugin_handle).
+    const char *base = strrchr(n, '\\'); base = base ? base + 1 : n;
+    const char *slash = strrchr(base, '/'); base = slash ? slash + 1 : base;
+    void *h = plugin_handle(base);
+    if (h) return h;
+    fprintf(stderr, "[shim] LoadLibrary(%s) -> NULL (too many plugins)\n", n);
     set_last_error(126);
     return NULL;
 }
@@ -394,6 +439,13 @@ extern WINAPI void s_SysAllocStringLen(void);
 extern WINAPI void s_SysFreeString(void);
 extern WINAPI void s_SysStringLen(void);
 extern WINAPI void s_RaiseException(void);
+extern WINAPI void s_RtlCaptureStackBackTrace(void);
+extern WINAPI void s_RtlCaptureContext(void);
+extern WINAPI void s_RtlUnwindEx(void);
+extern WINAPI void s_RtlUnwind(void);
+extern WINAPI void s_RtlLookupFunctionEntry(void);
+extern WINAPI void s_RtlVirtualUnwind(void);
+extern WINAPI void s_RtlPcToFileHeader(void);
 
 #define S(dll, fn) {dll, #fn, (void *)s_##fn}
 #define K(fn) S("KERNEL32.dll", fn)
@@ -463,6 +515,7 @@ const pe_shim win32_shims[] = {
     {"OLEAUT32.dll", "#4", (void *)s_SysAllocStringLen},
     {"OLEAUT32.dll", "#6", (void *)s_SysFreeString},
     {"OLEAUT32.dll", "#7", (void *)s_SysStringLen},
-    K(RaiseException),
+    K(RaiseException), K(RtlCaptureStackBackTrace), K(RtlCaptureContext), K(RtlUnwindEx), K(RtlUnwind),
+    K(RtlLookupFunctionEntry), K(RtlVirtualUnwind), K(RtlPcToFileHeader),
     {0},
 };

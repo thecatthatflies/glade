@@ -38,6 +38,7 @@ int main(int argc, char **argv) {
         teb_run_tls_callbacks(1);
         int ok = ((dllmain_fn)(img.base + img.entry_rva))(img.base, 1, NULL);
         printf("DllMain returned %d\n", ok);
+        teb_mark_process_ready();
         if (argc > 3 && !strcmp(argv[3], "--init")) {
             // Boot the IL2CPP runtime the way UnityPlayer does: data dir, then init.
             typedef void (WINAPI *set_dir_fn)(const char *);

@@ -397,8 +397,11 @@ WINAPI size_t s_VirtualQuery(const void *addr, uint8_t *mbi, size_t len) {
     DWORD prot = info.protection == VM_PROT_NONE ? 0x01
                : (info.protection & VM_PROT_EXECUTE) ? ((info.protection & VM_PROT_WRITE) ? 0x40 : 0x20)
                : (info.protection & VM_PROT_WRITE) ? 0x04 : 0x02;
-    *(uint64_t *)mbi = a; *(uint64_t *)(mbi + 8) = a; *(DWORD *)(mbi + 16) = prot;
-    *(uint64_t *)(mbi + 24) = sz;
+    // Like Windows: BaseAddress is the page containing addr and RegionSize runs from there to
+    // the end of the region (not the whole region). The GC sizes thread stacks this way.
+    uint64_t page = (uintptr_t)addr & ~(uint64_t)0xFFF;
+    *(uint64_t *)mbi = page; *(uint64_t *)(mbi + 8) = a; *(DWORD *)(mbi + 16) = prot;
+    *(uint64_t *)(mbi + 24) = a + sz - page;
     *(DWORD *)(mbi + 32) = 0x1000;        // MEM_COMMIT
     *(DWORD *)(mbi + 36) = prot;
     *(DWORD *)(mbi + 40) = 0x20000;       // MEM_PRIVATE

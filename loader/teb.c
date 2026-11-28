@@ -17,6 +17,8 @@ static size_t tls_template_size, tls_zero_fill;
 static uint32_t *tls_index_ptr;
 static void **tls_callbacks;
 
+static int process_ready;   // set once the main thread's TEB + DllMain setup is done
+
 typedef void (WINAPI *tls_callback_fn)(void *module, uint32_t reason, void *reserved);
 
 uint8_t *teb_current(void) {
@@ -42,8 +44,14 @@ uint8_t *teb_current(void) {
         *(void ***)(teb + TEB_TLS_POINTER) = array;
     }
     pthread_setspecific(teb_key, teb);
+    // A thread touching DLL code for the first time after process setup (our CreateThread
+    // threads, or the Mac player's own threads calling il2cpp_*): run DLL_THREAD_ATTACH like
+    // Windows does for every new thread.
+    if (process_ready) teb_run_tls_callbacks(2);
     return teb;
 }
+
+void teb_mark_process_ready(void) { process_ready = 1; }
 
 void teb_run_tls_callbacks(uint32_t reason) {
     for (void **cb = tls_callbacks; cb && *cb; cb++)

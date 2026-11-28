@@ -31,8 +31,7 @@ static void *thread_entry(void *arg) {
     t->port = pthread_mach_thread_np(pthread_self());
     while (t->suspended) pthread_cond_wait(&t->resume, &resume_lock);
     pthread_mutex_unlock(&resume_lock);
-    teb_current();
-    teb_run_tls_callbacks(2);
+    teb_current();   // creates the TEB and runs DLL_THREAD_ATTACH
     DWORD r = t->start(t->param);
     teb_run_tls_callbacks(3);
     sync_lock();
@@ -41,6 +40,19 @@ static void *thread_entry(void *arg) {
     sync_unlock();
     sync_signal_all();
     return NULL;
+}
+
+// A real handle for the calling thread (for DuplicateHandle(GetCurrentThread())), which the
+// garbage collector uses to suspend the thread and read its registers later.
+void *threads_handle_for_current(void) {
+    kobj *o = calloc(1, sizeof *o);
+    thread_data *t = calloc(1, sizeof *t);
+    t->pt = pthread_self();
+    t->port = pthread_mach_thread_np(pthread_self());
+    t->exit_code = 259;
+    pthread_cond_init(&t->resume, NULL);
+    o->type = K_THREAD; o->manual_reset = 1; o->data = t;
+    return handle_new(o);
 }
 
 WINAPI void *s_CreateThread(void *sa, size_t stack, thread_start_fn start, void *param, DWORD flags, DWORD *tid) {
@@ -70,16 +82,22 @@ WINAPI DWORD s_ResumeThread(void *h) {
     DWORD prev = (DWORD)t->suspended;
     if (t->suspended) { t->suspended = 0; pthread_cond_broadcast(&t->resume); pthread_mutex_unlock(&resume_lock); return prev; }
     pthread_mutex_unlock(&resume_lock);
-    // A thread suspended with SuspendThread: resume its Mach thread.
-    if (t->port) thread_resume(t->port);
-    return 1;
+    // A thread suspended with SuspendThread: resume its Mach thread; return the previous count.
+    if (!t->port) return 0xFFFFFFFF;
+    struct thread_basic_info info; mach_msg_type_number_t cnt = THREAD_BASIC_INFO_COUNT;
+    prev = thread_info(t->port, THREAD_BASIC_INFO, (thread_info_t)&info, &cnt) == KERN_SUCCESS ? (DWORD)info.suspend_count : 1;
+    if (prev) thread_resume(t->port);
+    return prev;
 }
 WINAPI DWORD s_SuspendThread(void *h) {
     kobj *o = handle_get(h);
     if (!o || o->type != K_THREAD) return 0xFFFFFFFF;
     thread_data *t = o->data;
     if (!t->port) return 0xFFFFFFFF;
-    return thread_suspend(t->port) == KERN_SUCCESS ? 0 : 0xFFFFFFFF;
+    // Windows returns the previous suspend count.
+    struct thread_basic_info info; mach_msg_type_number_t cnt = THREAD_BASIC_INFO_COUNT;
+    DWORD prev = thread_info(t->port, THREAD_BASIC_INFO, (thread_info_t)&info, &cnt) == KERN_SUCCESS ? (DWORD)info.suspend_count : 0;
+    return thread_suspend(t->port) == KERN_SUCCESS ? prev : 0xFFFFFFFF;
 }
 WINAPI BOOL s_GetExitCodeThread(void *h, DWORD *code) {
     kobj *o = handle_get(h);

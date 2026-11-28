@@ -1,3 +1,4 @@
+#include "quiet_exit.h"
 #include "pe.h"
 
 #include <fcntl.h>
@@ -42,7 +43,7 @@ const char *pe_unimplemented_name(int i) { return (i >= 0 && i < stub_count) ? s
 static WINAPI void unimplemented(int index) {
     fprintf(stderr, "\n[pe] called an unimplemented import: %s\n", pe_unimplemented_name(index));
     fflush(stderr);
-    abort();
+    quiet_exit();
 }
 
 static void *make_stub(const char *dll, const char *name) {
