@@ -16,6 +16,8 @@
 //  - Not yet implemented for real: AnimationVerletPlayable and SnakeAnimator (Moon's native
 //    verlet physics for tails/tentacles/hair): accepted and ignored.
 #include <math.h>
+#include <spawn.h>
+#include <unistd.h>
 #include <os/lock.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -850,6 +852,18 @@ static WINAPI void frame_timings_capture(void) {
     wisps_watch_tick(frame);
     wisps_rtdump_tick(frame);
     wisps_keys_tick(frame);
+    const char *sample_at = getenv("WISPS_SAMPLE_AT");   // "<frame>[:<seconds>]": profile with macOS sample(1)
+    if (sample_at && frame == atoi(sample_at)) {
+        char pid[16], secs[16], path[1100];
+        snprintf(pid, sizeof pid, "%d", getpid());
+        snprintf(secs, sizeof secs, "%d", strchr(sample_at, ':') ? atoi(strchr(sample_at, ':') + 1) : 10);
+        snprintf(path, sizeof path, "%s/sample_%d.txt", getenv("WISPS_SAMPLE_DIR") ? getenv("WISPS_SAMPLE_DIR") : "/tmp", frame);
+        char *argv[] = {"/usr/bin/sample", pid, secs, "-mayDie", "-file", path, NULL};
+        pid_t child;
+        extern char **environ;
+        if (posix_spawn(&child, argv[0], NULL, NULL, argv, environ) == 0)
+            fprintf(stderr, "[moon] frame %d: sampling for %s s into %s\n", frame, secs, path);
+    }
     static int mtl_frame = -1;
     if (mtl_frame == -1) mtl_frame = getenv("WISPS_MTL_TRACE") ? atoi(getenv("WISPS_MTL_TRACE")) : 0;
     if (mtl_frame > 0) wisps_mtl_trace_frame(frame >= mtl_frame && frame <= mtl_frame + 1);   // two frames: one full frame sits between hooks
@@ -1066,6 +1080,66 @@ static void fill_categories(const uint8_t *moon_params, const uint8_t *stock_par
 }
 
 static void (*real_cull)(void *, void *, void *);
+
+// ---- per-slice culling ----------------------------------------------------------------------
+// Moon draws its depth slices with FilterRenderersSettings.boundsZMin/Max, so each slice only
+// draws the renderers in its depth band. Stock ignores those fields: every slice drew every
+// renderer, clipped in the shader, which multiplied the render thread's work. Now a slice's
+// DrawRenderers (recognised by the _LayeredRender range the game set
+// just before) gets a cull of only that band: the camera frustum plus two planes in z.
+// WISPS_NO_SLICE_CULL turns this off.
+static struct {
+    uint8_t params[STOCK_CULLPARAMS] __attribute__((aligned(16)));
+    void *render_loop;                        // ScriptableRenderContext value (its m_Ptr), not the caller's pointer
+    void *main, *lists[3];
+    int frame;
+} slice_main;
+static struct { int frame; float zmin, zmax; void *result; } slice_cache[16];
+static int slice_cache_next;
+static float slice_near, slice_far; static int slice_active;
+static void *slice_lists[3];                  // scratch lists, so the band culls leave the main lights alone
+static void slice_cull_note(const uint8_t *params, void *render_loop, void **results) {
+    memcpy(slice_main.params, params, STOCK_CULLPARAMS);
+    slice_main.render_loop = *(void **)render_loop;
+    slice_main.main = results[3];
+    memcpy(slice_main.lists, results, sizeof slice_main.lists);
+    slice_main.frame = g_frame;
+}
+static void *slice_cull(float zmin, float zmax) {
+    for (int i = 0; i < 16; i++)
+        if (slice_cache[i].frame == g_frame && slice_cache[i].zmin == zmin && slice_cache[i].zmax == zmax) return slice_cache[i].result;
+    if (!slice_lists[0]) {                    // three fresh List<T>s of the same types, kept alive
+        DLL(obj_class, void *(WINAPI *)(void *), "il2cpp_object_get_class");
+        DLL(object_new, void *(WINAPI *)(void *), "il2cpp_object_new");
+        DLL(get_method, void *(WINAPI *)(void *, const char *, int), "il2cpp_class_get_method_from_name");
+        DLL(invoke, void *(WINAPI *)(void *, void *, void **, void **), "il2cpp_runtime_invoke");
+        DLL(gchandle_new, uint32_t (WINAPI *)(void *, bool), "il2cpp_gchandle_new");
+        for (int k = 0; k < 3; k++) {
+            void *klass = obj_class(slice_main.lists[k]);
+            void *o = object_new(klass), *exc = NULL;
+            invoke(get_method(klass, ".ctor", 0), o, NULL, &exc);
+            gchandle_new(o, false);
+            slice_lists[k] = o;
+        }
+    }
+    uint8_t p[STOCK_CULLPARAMS] __attribute__((aligned(16)));
+    memcpy(p, slice_main.params, sizeof p);
+    int32_t *count = (int32_t *)(p + 0xC0);
+    if (*count > 8) return NULL;
+    float *pl = (float *)(p + 0x20) + 4 * *count;
+    const float margin = 0.5f;
+    pl[0] = 0; pl[1] = 0; pl[2] = 1;  pl[3] = -(zmin - margin);   // z >= zmin
+    pl[4] = 0; pl[5] = 0; pl[6] = -1; pl[7] = zmax + margin;      // z <= zmax
+    *count += 2;
+    void *r[5] = {slice_lists[0], slice_lists[1], slice_lists[2], NULL, NULL};
+    real_cull(p, &slice_main.render_loop, r);
+    slice_cache[slice_cache_next].frame = g_frame;
+    slice_cache[slice_cache_next].zmin = zmin;
+    slice_cache[slice_cache_next].zmax = zmax;
+    slice_cache[slice_cache_next].result = r[3];
+    slice_cache_next = (slice_cache_next + 1) % 16;
+    return r[3];
+}
 static WINAPI void ov_cull(uint8_t *moon_params, void *render_loop, uint8_t *moon_results) {
     uint8_t params[STOCK_CULLPARAMS] __attribute__((aligned(16)));
     params_moon_to_stock(moon_params, params);
@@ -1114,6 +1188,7 @@ static WINAPI void ov_cull(uint8_t *moon_params, void *render_loop, uint8_t *moo
     }
     real_cull(params, render_loop, results);
     no_cull_note(results[3], no_cull_result, no_cull);
+    slice_cull_note(params, render_loop, results);
     if (!getenv("WISPS_NO_CATEGORIES")) {
         struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -1280,6 +1355,10 @@ static WINAPI void tr_cb_set_gvec(void *cb, int id, float *v) {   // CommandBuff
             sscanf(eq + 1, "%f,%f,%f,%f", &forced[0], &forced[1], &forced[2], &forced[3]);
             v = forced;
         }
+    }
+    if (id == layered) {                      // (zFar - zNear, zNear, zFar, expand); expand 0 = slicing off
+        slice_active = v[3] != 0;
+        slice_near = v[1]; slice_far = v[2];
     }
     if (tracing() && id == layered)
         fprintf(stderr, "[trace %d] cb.SetGlobalVector _LayeredRender (%g %g %g %g)\n", g_frame, v[0], v[1], v[2], v[3]);
@@ -1526,6 +1605,10 @@ static WINAPI void tr_draw_renderers(void *ctx, void *filter, void *draw, void *
     }
     void *all = no_cull_for(*(void **)filter, ((const int32_t *)fsettings)[2]);   // FilterRenderersSettings.layerMask
     if (all) filter = &all;                    // FilterResults: a single native pointer
+    void *band = NULL;
+    if (!all && slice_active && !getenv("WISPS_NO_SLICE_CULL") && slice_main.frame == g_frame && *(void **)filter == slice_main.main)
+        band = slice_cull(slice_near, slice_far);
+    if (band) filter = &band;
     real_draw_renderers(ctx, filter, draw, fsettings);
 }
 static void (*real_exec_cb)(void *, void *, bool);
@@ -1592,7 +1675,9 @@ void *moon_wrap_icall(const char *name, void *mac_fn) {
     if (getenv("WISPS_TRACE_SETMESH") && !strcmp(name, "UnityEngine.MeshFilter::set_sharedMesh")) { real_mf_set_mesh = mac_fn; return (void *)tr_mf_set_mesh; }
     if (getenv("WISPS_TRACE_SETMESH") && !strcmp(name, "UnityEngine.MeshFilter::set_mesh")) { real_mf_set_mesh2 = mac_fn; return (void *)tr_mf_set_mesh2; }
     if (getenv("WISPS_TRACE_DT") && !strcmp(name, "UnityEngine.Time::get_deltaTime")) { real_get_dt = mac_fn; return (void *)tr_get_dt; }
-    TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::SetGlobalVector_Injected", real_cb_set_gvec, tr_cb_set_gvec)
+    if (!strcmp(name, "UnityEngine.Rendering.CommandBuffer::SetGlobalVector_Injected")) {
+        real_cb_set_gvec = mac_fn; return (void *)tr_cb_set_gvec;   // always: slice ranges (per-slice culling)
+    }
     TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::Blit_Texture_Injected", real_cb_blit_tex, tr_cb_blit_tex)
     TRACE_WRAP("UnityEngine.Rendering.CommandBuffer::Blit_Identifier_Injected", real_cb_blit_id, tr_cb_blit_id)
     TRACE_WRAP("UnityEngine.Graphics::Internal_BlitMaterial", real_blit_mat, tr_blit_mat)
