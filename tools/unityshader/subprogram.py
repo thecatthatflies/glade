@@ -33,6 +33,22 @@ from dataclasses import dataclass, field
 SUPPORTED_VERSION = 201802150
 
 
+FILTERS = ("point", "linear", "trilinear")
+WRAPS = ("repeat", "clamp", "mirror", "mirroronce")
+
+
+def inline_sampler_name(state, bind):
+    """Name for an inline sampler state (Unity strips the names in player data), spelled the way
+    HLSLcc's Metal backend recognises inline samplers, so it emits a constexpr sampler instead of
+    a sampler slot nobody binds. Packed state: filter in bits 0-1, then 2 bits per axis for the
+    U, V and W wrap modes, bit 8 = depth compare."""
+    f = FILTERS[min(state & 3, 2)]
+    u, v, w = (state >> 2) & 3, (state >> 4) & 3, (state >> 6) & 3
+    wrap = WRAPS[u] if u == v == w else f"{WRAPS[u]}u_{WRAPS[v]}v_{WRAPS[w]}w"
+    cmp = "_compare" if state & 0x100 else ""
+    return f"sampler_{f}_{wrap}{cmp}_s{bind}"
+
+
 @dataclass
 class Var:
     name: str
@@ -133,7 +149,7 @@ def parse_entry(data, off, length):
             resources.append(Resource(name, "buffer", bind))
         elif kind == 4:
             bind, state = r.i32(), r.i32()
-            resources.append(Resource(name or f"sampler_s{bind}", "sampler", bind, sampler=bind, dimension=state))
+            resources.append(Resource(name or inline_sampler_name(state, bind), "sampler", bind, sampler=bind, dimension=state))
         else:
             raise ValueError(f"unknown resource kind {kind} for {name}")
     if r.p != r.end:

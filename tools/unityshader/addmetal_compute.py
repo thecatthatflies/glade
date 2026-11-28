@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 import computeshader as C  # noqa: E402
 import rdef  # noqa: E402
 import shexdecl  # noqa: E402
-from subprogram import ConstantBuffer, Resource, Var  # noqa: E402
+from subprogram import ConstantBuffer, Resource, Var, inline_sampler_name  # noqa: E402
 from unityserialized import SerializedFile  # noqa: E402
 
 DXBC2METAL = os.path.join(os.path.dirname(HERE), "dxbc2metal", "dxbc2metal")
@@ -58,7 +58,8 @@ def kernel_rdef(kernel, variant):
     for (reg, n), d in sorted(decls.items()):
         if reg == "s":
             t = textures.get(n)
-            name = "sampler" + t["name"].decode() if t else f"sampler_builtin{n}"
+            state = next((st for st, bp in kernel["builtinSamplers"] if bp == n), 0)
+            name = "sampler" + t["name"].decode() if t else inline_sampler_name(state, n)
             extra.append((name, SIT_SAMPLER, 0, 0, 0, n, 1, 0))
         elif reg == "t":
             r = by_bind(kernel["textures"], n) or by_bind(kernel["inBuffers"], n)

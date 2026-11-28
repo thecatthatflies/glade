@@ -11,6 +11,7 @@ usage: addmetal.py <in data file> <out data file> [--workers N]
 """
 import argparse
 import json
+import re
 import os
 import struct
 import subprocess
@@ -68,7 +69,13 @@ def convert_entry(dxbc_entry_bytes):
         r = subprocess.run([DXBC2METAL, i, o], capture_output=True)
         if r.returncode != 0:
             return None
-        return open(o).read(), json.load(open(o + ".json"))
+        src, refl = open(o).read(), json.load(open(o + ".json"))
+    # Standalone samplers (Unity's inline sampler states, kind 4) have no reflection callback: find
+    # the Metal slot HLSLcc gave each one in the source, and keep its packed sampler state.
+    slots = {m.group(1): int(m.group(2)) for m in re.finditer(r"sampler\s+(\w+)\s*\[\[\s*sampler\s*\((\d+)\)\s*\]\]", src)}
+    refl["samplers"] = [{"name": r.name, "index": slots[r.name], "state": r.dimension, "d3d": r.bind_point}
+                        for r in sub.resources if r.kind == "sampler" and r.name in slots]
+    return src, refl
 
 
 def metal_blob_entry(d3d_raw, program_type, src, refl, channels, source_map):
@@ -103,6 +110,8 @@ def metal_blob_entry(d3d_raw, program_type, src, refl, channels, source_map):
     for b in refl["buffers"]:
         if not b["uav"]:
             res.append(pstr(b["name"]) + struct.pack("<iii", 2, b["index"], 0))
+    for smp in refl.get("samplers", []):
+        res.append(pstr(smp["name"]) + struct.pack("<iii", 4, smp["index"], smp["state"]))
     out += struct.pack("<i", len(res)) + b"".join(res)
     return bytes(out)
 
@@ -146,7 +155,8 @@ def metal_sub_program(d3d_sp, pass_, blob_index, refl):
     sp["bufferParams"] = [{"nameIndex": ni(b["name"]), "index": b["index"]} for b in refl["buffers"] if not b["uav"]]
     sp["uavParams"] = [{"nameIndex": ni(u["name"]), "index": u["index"], "originalIndex": u["index"]}
                        for u in refl["buffers"] + refl["textures"] if u["uav"]]
-    sp["samplers"] = []
+    # Inline sampler states, now at their Metal slots (the engine binds these itself).
+    sp["samplers"] = [{"sampler": smp["state"] & 0xFFFFFFFF, "bindPoint": smp["index"]} for smp in refl.get("samplers", [])]
     sp.pop("_span", None)
     return sp, chans
 
