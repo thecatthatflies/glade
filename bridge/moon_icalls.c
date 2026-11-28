@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "bridge.h"
 #include "../loader/quiet_exit.h"
 
@@ -776,6 +777,15 @@ static WINAPI void frame_timings_capture(void) {
         fprintf(stderr, "[moon] frame %d: IsFormatSupported(R32_UInt, Render) = %d\n", frame, fs(37, 3));
     }
     g_frame = ++frame;
+    if (frame % 120 == 0 && getenv("WISPS_FPS")) {          // frame rate, every 120 frames
+        static struct timespec last;
+        struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+        if (last.tv_sec) {
+            double dt = (double)(now.tv_sec - last.tv_sec) + (now.tv_nsec - last.tv_nsec) / 1e9;
+            fprintf(stderr, "[moon] frame %d: %.1f fps\n", frame, 120 / dt);
+        }
+        last = now;
+    }
     for (int i = 0; i < nframes; i++) {
         if (frames[i] != frame) continue;
         char file[1100];
