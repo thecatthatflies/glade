@@ -18,22 +18,44 @@ KEYS = "9000:36,9700:36,10400:36,11100:36,11800:36,16000:123:900"
 HEADLESS = False
 
 
+def run_game(env_extra, seconds, log):
+    """True if the game crashes. It only counts as running if the mod got to patch (its "functions
+    now run lifted code" line; loading a big freshly built mod can take a minute) and the game then
+    lived `seconds` more. A run that never got that far is retried with more time."""
+    import time
+    env = dict(os.environ, GLADE_MODS_DIR=os.path.join(OUT, "mods"), **env_extra)
+    args = (["-batchmode", "-nographics"] if HEADLESS else
+            ["-screen-fullscreen", "0", "-screen-width", "640", "-screen-height", "360"])
+    if not HEADLESS:
+        env["GLADE_PRESS_KEY"] = KEYS
+    for attempt in range(3):
+        with open(log, "w") as f:
+            p = subprocess.Popen(["nice", "-n", "15", os.path.join(ROOT, "build/WotW.app/Contents/MacOS/UnityPlayer"), *args,
+                                  "-logFile", "-"], env=env, stdout=f, stderr=subprocess.STDOUT)
+            patched_at, start = None, time.time()
+            while p.poll() is None:
+                time.sleep(1)
+                if patched_at is None and "functions now run lifted code" in open(log, errors="replace").read():
+                    patched_at = time.time()
+                if patched_at is not None and time.time() - patched_at > seconds:
+                    break
+                if patched_at is None and time.time() - start > 180 * (attempt + 1):
+                    break
+            alive = p.poll() is None
+            if alive:
+                p.kill()
+                p.wait()
+        text = open(log, errors="replace").read()
+        if "[crash]" in text or not alive:
+            return True
+        if patched_at is not None:
+            return False
+    raise RuntimeError("the mod never got to patch (see " + log + ")")
+
+
 def crashes(lo, hi, skip, seconds):
-    env = dict(os.environ, GLADE_MODS_DIR=os.path.join(OUT, "mods"), PATCH_RANGE=f"{lo}:{hi}", PATCH_SKIP=skip,
-               GLADE_PRESS_KEY=KEYS)
     log = os.path.join(OUT, f"bisect_{lo}_{hi}.log")
-    with open(log, "w") as f:
-        try:
-            args = (["-batchmode", "-nographics"] if HEADLESS else
-                    ["-screen-fullscreen", "0", "-screen-width", "640", "-screen-height", "360"])
-            p = subprocess.run(["nice", "-n", "15", os.path.join(ROOT, "build/WotW.app/Contents/MacOS/UnityPlayer"), *args,
-                                "-logFile", "-"],
-                               env=env, stdout=f, stderr=subprocess.STDOUT, timeout=seconds)
-            bad = True                       # it should still be running
-        except subprocess.TimeoutExpired:
-            bad = False
-    text = open(log, errors="replace").read()
-    bad = bad or "[crash]" in text
+    bad = run_game({"PATCH_RANGE": f"{lo}:{hi}", "PATCH_SKIP": skip}, seconds, log)
     print(f"  patch[{lo}:{hi}]: {'crashes' if bad else 'runs'}", flush=True)
     if not bad:
         os.remove(log)

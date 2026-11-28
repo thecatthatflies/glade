@@ -9,27 +9,22 @@ import argparse
 import os
 import re
 import subprocess
+import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 OUT = os.path.join(ROOT, "build/recomp/patchrun")
+sys.path.insert(0, HERE)
 tests = 0
 
 
 def crashes(subset, seconds):
     global tests
     tests += 1
-    env = dict(os.environ, GLADE_MODS_DIR=os.path.join(OUT, "mods"), PATCH_ONLY=",".join(map(str, sorted(subset))))
-    log = os.path.join(OUT, "minimize_last.log")
-    with open(log, "w") as f:
-        try:
-            subprocess.run(["nice", "-n", "15", os.path.join(ROOT, "build/WotW.app/Contents/MacOS/UnityPlayer"),
-                            "-batchmode", "-nographics", "-logFile", "-"], env=env, stdout=f, stderr=subprocess.STDOUT,
-                           timeout=seconds)
-            bad = True
-        except subprocess.TimeoutExpired:
-            bad = False
-    bad = bad or "[crash]" in open(log, errors="replace").read()
+    import find_culprit
+    find_culprit.HEADLESS = True
+    bad = find_culprit.run_game({"PATCH_ONLY": ",".join(map(str, sorted(subset)))}, seconds,
+                                os.path.join(OUT, "minimize_last.log"))
     print(f"  test {tests}: {len(subset)} functions: {'crashes' if bad else 'runs'}", flush=True)
     return bad
 
