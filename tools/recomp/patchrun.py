@@ -28,6 +28,37 @@ import lift  # noqa: E402
 KEYS = "9000:36,9700:36,10400:36,11100:36,11800:36,16000:123:900"   # through the menus, then walk left
 
 
+PART_BYTES = 300 << 20
+
+
+def link(out, chunk_objs, table_obj, rt_objs, mod_obj):
+    """Links the patch mod. Rosetta's translation breaks for code more than a few GB into one
+    image (suspending a thread there asserts), so the lifted code is split over libraries of
+    about PART_BYTES of objects, beside a core library with the runtime they all link against:
+    mods/lifted.dylib (table, patching) -> mods/lifted/part_N.dylib -> mods/lifted/core.dylib.
+    The parts live in a subfolder so the mod loader doesn't take them for mods."""
+    libs = os.path.join(out, "mods", "lifted")
+    os.makedirs(libs, exist_ok=True)
+    for old in os.listdir(libs):
+        os.remove(os.path.join(libs, old))
+    dylib = ["clang", "-arch", "x86_64", "-dynamiclib", "-undefined", "dynamic_lookup"]
+    core = os.path.join(libs, "core.dylib")
+    subprocess.run([*dylib, *rt_objs, "-install_name", "@rpath/core.dylib", "-o", core], check=True)
+    groups, size = [[]], 0
+    for o in chunk_objs:
+        if size >= PART_BYTES:
+            groups.append([])
+            size = 0
+        groups[-1].append(o)
+        size += os.path.getsize(o)
+    parts = []
+    for i, g in enumerate(groups):
+        parts.append(os.path.join(libs, f"part_{i}.dylib"))
+        subprocess.run([*dylib, *g, core, "-install_name", f"@rpath/part_{i}.dylib", "-Wl,-rpath,@loader_path", "-o", parts[-1]], check=True)
+    subprocess.run([*dylib, table_obj, mod_obj, core, *parts, "-Wl,-rpath,@loader_path/lifted",
+                    "-o", os.path.join(out, "mods", "lifted.dylib")], check=True)
+
+
 def function_entries(pe):
     """Starts of .pdata entries that are whole functions: not chained to another entry (a chained
     entry is a later part of a function, jumped into, never entered with a return address on top)."""
@@ -163,8 +194,8 @@ def main():
         subprocess.run(["nice", "-n", "15", "clang", *flags, "-c", pair[0], "-o", pair[1]], check=True)
     with concurrent.futures.ThreadPoolExecutor(max(1, (os.cpu_count() or 4) - 2)) as ex:
         list(ex.map(cc, zip(srcs, objs)))
-    subprocess.run(["clang", "-arch", "x86_64", "-dynamiclib", "-undefined", "dynamic_lookup", *objs,
-                    "-o", os.path.join(out, "mods", "lifted.dylib")], check=True)
+    link(out, objs[:len(chunk_files)], objs[len(chunk_files)], objs[len(chunk_files) + 1:len(chunk_files) + 3],
+         objs[len(chunk_files) + 3])
     if a.build_only:
         return
     env = dict(os.environ, GLADE_FPS="1", GLADE_MODS_DIR=os.path.join(out, "mods"), GLADE_PRESS_KEY=KEYS)

@@ -139,3 +139,7 @@ extern uint64_t rt_entries;                  // entries into lifted code from or
 typedef struct { uint64_t va; lifted_fn fn; } lifted_entry;
 extern const lifted_entry lifted_table[];
 extern const unsigned lifted_count;
+// The runtime finds lifted functions through a table it is handed rather than lifted_table
+// itself, so it can live in a library of its own that the lifted code links against (the
+// whole game's lifted code is split over several libraries; see patchrun.py).
+void rt_set_table(const lifted_entry *table, unsigned count);

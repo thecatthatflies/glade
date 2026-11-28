@@ -65,19 +65,23 @@ uint64_t rt_return_fixup(uint64_t rip, uint64_t rsp) {
 // calls between lifted functions, not just for entries from original code.
 const unsigned char *rt_enabled;
 
+static const lifted_entry *table;
+static unsigned table_count;
+void rt_set_table(const lifted_entry *t, unsigned count) { table = t; table_count = count; }
+
 long rt_index(uint64_t va) {
-    unsigned lo = 0, hi = lifted_count;
+    unsigned lo = 0, hi = table_count;
     while (lo < hi) {
         unsigned mid = (lo + hi) / 2;
-        if (lifted_table[mid].va < va) lo = mid + 1;
+        if (table[mid].va < va) lo = mid + 1;
         else hi = mid;
     }
-    return lo < lifted_count && lifted_table[lo].va == va ? (long)lo : -1;
+    return lo < table_count && table[lo].va == va ? (long)lo : -1;
 }
 
 lifted_fn rt_lookup(uint64_t va) {
     long i = rt_index(va);
-    return i >= 0 && (!rt_enabled || rt_enabled[i]) ? lifted_table[i].fn : 0;
+    return i >= 0 && (!rt_enabled || rt_enabled[i]) ? table[i].fn : 0;
 }
 
 void rt_call(cpu_t *c, uint64_t target) {

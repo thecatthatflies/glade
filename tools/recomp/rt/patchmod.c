@@ -44,6 +44,7 @@ static void check_entry(cpu_t *c) {
 // while another thread executes its first bytes runs half-written code.
 void glade_mod_early(const glade_mod_api *api) {
     say = api->log;
+    rt_set_table(lifted_table, lifted_count);
     // Let the loader's exception unwinder see through calls from lifted into original code.
     uint64_t (**fixup)(uint64_t, uint64_t) = dlsym(RTLD_DEFAULT, "glade_seh_return_fixup");
     if (!fixup) { say("the bridge has no exception unwinder hook; not patching"); return; }

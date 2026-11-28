@@ -219,6 +219,7 @@ static int test_function(uint64_t va, lifted_fn f, int trials) {
 }
 
 static int run_all(int trials, uint64_t only) {
+    rt_set_table(lifted_table, lifted_count);
     rt_thread_init();                        // call_native needs this thread's state
     stack_t ss = {.ss_sp = malloc(1 << 16), .ss_size = 1 << 16};
     sigaltstack(&ss, NULL);
