@@ -296,3 +296,15 @@ sliceCounts), each with per-slice arrays of renderer instance ids, delivered thr
 the data converter currently drops. Next: keep the masks (side data keyed by renderer), fill
 the category results from the stock cull's visible renderers, and call the callback. This also
 covers god rays, mesh trails, emissives, lights and masking, which use the same categories.
+
+### 2026-11-28: culling categories, and Ori on screen
+Moon's culling categories are emulated. The data converter keeps each renderer's
+`m_CullingCategoryMask` and `m_OffsetZ` in its unused dynamic lightmap scale/offset (marked by
+w = 1234.5); the bridge reads them into the side table. After the stock cull, renderers with a
+category mask that are enabled, on a culled layer and inside the frustum are sorted into the
+requested categories (14 on the title screen, half of them split into 6 depth slices) and
+handed to `onRendererCategoriesReady`. The river reflects, lights and god rays render, and the
+dark band is gone. The prologue plays with Ori on screen. Frame rate: ~240 fps through the logos,
+~40 on the title screen, ~25 in the prologue under Rosetta; the category pass runs
+`FindObjectsOfType` every frame and is a first suspect, the static arm64 recompilation (roadmap
+step 5) the big lever. Next: frame time profile, then saves.
