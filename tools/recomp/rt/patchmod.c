@@ -40,6 +40,17 @@ int glade_mod_init(const glade_mod_api *api) {
     if (range) { lo = (unsigned)atoi(range); if (strchr(range, ':')) hi = (unsigned)atoi(strchr(range, ':') + 1); }
     if (hi > patch_count) hi = patch_count;
     if (lo < hi) checked = rt_lookup(patch_list[lo]);
+    // PATCH_ONLY="i,j,...": exactly these (for delta debugging); overrides the range and skips.
+    const char *only = getenv("PATCH_ONLY");
+    if (only) {
+        if (*only) checked = rt_lookup(patch_list[atoi(only)]);
+        for (const char *q = only; q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL) {
+            unsigned i = (unsigned)atoi(q);
+            if (i < patch_count && rt_patch(patch_list[i], getenv("GLADE_RT_CHECK") ? check_entry : rt_lookup(patch_list[i])) == 0) n++;
+        }
+        say("%u of %u functions now run lifted code (%u lifted in all)", n, patch_count, lifted_count);
+        return 0;
+    }
     for (unsigned i = lo; i < hi; i++) {
         int skipped = 0;
         for (const char *q = skip; q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL)
