@@ -318,3 +318,16 @@ depth slices filter renderers by depth band, which stock ignores, so every slice
 renderer. Each slice's DrawRenderers now gets a cull of only its band (frustum plus two z
 planes). Title screen ~66 -> ~96 fps, prologue ~25 -> ~75 fps, under Rosetta on an M3 Pro, with
 the same image. Next: saves, then audio output.
+
+### 2026-11-28: saves path, Wwise banks, input in gameplay, audio output started
+- Settings, key bindings and (later) saves go to `~/Library/Application Support/Ori WotW/AppData/
+  Local/Ori and the Will of The Wisps/` (LOCALAPPDATA was missing, so they landed next to the app).
+- Wwise now finds its SoundBanks (its Unity code trimmed the root off "/Users/...") and loads
+  its effect plug-ins.
+- Keyboard input reaches gameplay (`Core.Input` axes follow held keys). The prologue's opening
+  stays on Ori sitting on the log: the narration timelines wait for Wwise voice lines to end,
+  and Wwise renders nothing without an output device.
+- A WASAPI device on CoreAudio is in place (`loader/wasapi.c`). Wwise enumerates it, asks for
+  the default endpoint, its id and its friendly name, and then stops without activating the
+  audio client. Next: find in Wwise's WASAPI sink what it checks after the name, so it opens
+  the client; then sound plays and the prologue should advance (and saves can be tested).
