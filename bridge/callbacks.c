@@ -192,3 +192,91 @@ BRIDGE_EXPORT Il2CppClass *il2cpp_class_from_name(const Il2CppImage *image, cons
                 namespaze ? namespaze : "", namespaze && *namespaze ? "." : "", name ? name : "?");
     return k;
 }
+
+// ---- icall signatures from the game's own metadata (installer, first run) -------------------
+// WISPS_ICALL_SIGS=<file>: for every icall the player registered, the managed method it binds to
+// (found through the IL2CPP API, the [MethodImpl(InternalCall)] method of that name) and the
+// register class of each parameter, for bridge/gen_typed_icalls.py. This is what the
+// installer uses instead of a decompiler dump: one headless run, then the thunks are generated.
+// Line format: name <TAB> static(0|1) <TAB> return kind <TAB> parameter kinds (comma separated),
+// kinds: I integer/pointer, F float, D double, S struct by value, V void.
+const Il2CppAssembly **il2cpp_domain_get_assemblies(const Il2CppDomain *domain, size_t *size);
+Il2CppDomain *il2cpp_domain_get(void);
+const Il2CppImage *il2cpp_assembly_get_image(const Il2CppAssembly *assembly);
+Il2CppClass *il2cpp_class_from_name(const Il2CppImage *image, const char *namespaze, const char *name);
+Il2CppClass *il2cpp_class_get_nested_types(Il2CppClass *klass, void **iter);
+const char *il2cpp_class_get_name(Il2CppClass *klass);
+const MethodInfo *il2cpp_class_get_methods(Il2CppClass *klass, void **iter);
+const char *il2cpp_method_get_name(const MethodInfo *method);
+uint32_t il2cpp_method_get_flags(const MethodInfo *method, uint32_t *iflags);
+uint32_t il2cpp_method_get_param_count(const MethodInfo *method);
+const Il2CppType *il2cpp_method_get_param(const MethodInfo *method, uint32_t index);
+const Il2CppType *il2cpp_method_get_return_type(const MethodInfo *method);
+int il2cpp_type_get_type(const Il2CppType *type);
+bool il2cpp_type_is_byref(const Il2CppType *type);
+Il2CppClass *il2cpp_class_from_type(const Il2CppType *type);
+bool il2cpp_class_is_enum(const Il2CppClass *klass);
+bool il2cpp_class_is_valuetype(const Il2CppClass *klass);
+
+static Il2CppClass *sig_class(const char *qualified) {     // "Ns.Outer/Inner"
+    char buf[512]; snprintf(buf, sizeof buf, "%s", qualified);
+    char *nested = strchr(buf, '/');
+    if (nested) *nested++ = 0;
+    char *dot = strrchr(buf, '.');
+    const char *ns = dot ? buf : "", *name = dot ? dot + 1 : buf;
+    if (dot) *dot = 0;
+    size_t n = 0;
+    const Il2CppAssembly **as = il2cpp_domain_get_assemblies(il2cpp_domain_get(), &n);
+    Il2CppClass *k = NULL;
+    for (size_t i = 0; i < n && !k; i++) k = il2cpp_class_from_name(il2cpp_assembly_get_image(as[i]), ns, name);
+    while (k && nested) {
+        char *next = strchr(nested, '/');
+        if (next) *next++ = 0;
+        void *iter = NULL; Il2CppClass *c, *found = NULL;
+        while ((c = il2cpp_class_get_nested_types(k, &iter))) if (!strcmp(il2cpp_class_get_name(c), nested)) found = c;
+        k = found; nested = next;
+    }
+    return k;
+}
+static char sig_kind(const Il2CppType *t) {
+    if (!t) return 'V';
+    if (il2cpp_type_is_byref(t)) return 'I';
+    switch (il2cpp_type_get_type(t)) {
+    case 0x01: return 'V';                                  // void
+    case 0x0C: return 'F';
+    case 0x0D: return 'D';
+    case 0x11: return il2cpp_class_is_enum(il2cpp_class_from_type(t)) ? 'I' : 'S';   // value type
+    case 0x15: {                                            // generic instance: a struct if a value type
+        Il2CppClass *k = il2cpp_class_from_type(t);
+        return k && il2cpp_class_is_valuetype(k) && !il2cpp_class_is_enum(k) ? 'S' : 'I';
+    }
+    default: return 'I';
+    }
+}
+void bridge_dump_icall_sigs(const char *path) {
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    int found = 0, missing = 0;
+    for (int i = 0; i < icall_count; i++) {
+        const char *full = icalls[i].name, *sep = strstr(full, "::");
+        if (!sep) continue;
+        char cls[512]; snprintf(cls, sizeof cls, "%.*s", (int)(sep - full), full);
+        Il2CppClass *k = sig_class(cls);
+        const MethodInfo *m = NULL, *cand;
+        void *iter = NULL;
+        while (k && (cand = il2cpp_class_get_methods(k, &iter))) {
+            uint32_t iflags = 0;
+            il2cpp_method_get_flags(cand, &iflags);
+            if (!strcmp(il2cpp_method_get_name(cand), sep + 2) && (iflags & 0x1000)) { m = cand; break; }   // InternalCall
+        }
+        if (!m) { missing++; continue; }
+        uint32_t iflags = 0, flags = il2cpp_method_get_flags(m, &iflags);
+        fprintf(f, "%s\t%d\t%c\t", full, (flags & 0x10) != 0, sig_kind(il2cpp_method_get_return_type(m)));
+        for (uint32_t p = 0; p < il2cpp_method_get_param_count(m); p++)
+            fprintf(f, "%s%c", p ? "," : "", sig_kind(il2cpp_method_get_param(m, p)));
+        fprintf(f, "\n");
+        found++;
+    }
+    fclose(f);
+    fprintf(stderr, "[bridge] icall signatures: %d written to %s, %d without a managed method\n", found, path, missing);
+}

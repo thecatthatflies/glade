@@ -5,9 +5,21 @@ cd "$(dirname "$0")/.."
 L=tools/unity/editor/pkg/Unity.pkg.tmp/Unity/Unity.app/Contents/il2cpp/libil2cpp
 python3 bridge/gen_bridge.py "$L" bridge/il2cpp_forward.c >/dev/null
 [ -f bridge/icall_thunks.c ] || python3 bridge/gen_icall_thunks.py
-# Exact thunks for icalls with float/double parameters (needs the icall list captured with
-# WISPS_ICALL_LOG=build/icalls.txt and the Il2CppDumper dump).
-[ -f bridge/typed_icalls.c ] || python3 bridge/gen_typed_icalls.py analysis/il2cppdumper/dump.cs build/icalls.txt bridge/typed_icalls.c
+# Exact thunks for icalls with float/double parameters. Generated from the icall signatures the
+# bridge reads from the game's own metadata (run the player once with
+# WISPS_ICALL_SIGS=build/icall_sigs.txt; the installer does this), else from an Il2CppDumper dump,
+# else empty (enough for that first run).
+if [ ! -f bridge/typed_icalls.c ]; then
+  if [ -f build/icall_sigs.txt ]; then
+    python3 bridge/gen_typed_icalls.py build/icall_sigs.txt bridge/typed_icalls.c
+  elif [ -f analysis/il2cppdumper/dump.cs ] && [ -f build/icalls.txt ]; then
+    python3 bridge/gen_typed_icalls.py analysis/il2cppdumper/dump.cs build/icalls.txt bridge/typed_icalls.c
+  else
+    printf '%s\n' '// Bootstrap: no icall signatures yet (see bridge/build.sh).' '#include <stddef.h>' \
+      'typedef struct { const char *name; void *thunk; void **target; } typed_icall;' \
+      'const typed_icall typed_icalls[] = {{0}};' 'const char *const unsupported_icalls[] = {0};' > bridge/typed_icalls.c
+  fi
+fi
 clang -arch x86_64 -O1 -g -dynamiclib -fvisibility=hidden -Wall -Wno-unused-function \
   -I"$L" -Ibridge \
   -install_name @rpath/GameAssembly.dylib \

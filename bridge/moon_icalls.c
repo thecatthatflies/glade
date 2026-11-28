@@ -791,6 +791,7 @@ void wisps_rtdump_tick(int frame);        // rtdump.c
 void wisps_mtl_trace_frame(int on);       // mtltrace.m
 void wisps_keys_tick(int frame);          // keys.m
 void plugins_wwise_debug(int frame);      // loader/plugins.c
+void bridge_dump_icall_sigs(const char *path);   // callbacks.c
 static const char *obj_name(void *o, char *buf, size_t n);
 static void no_cull_forget_all(void);
 static int g_frame;                        // frames seen by frame_timings_capture
@@ -853,6 +854,11 @@ static WINAPI void frame_timings_capture(void) {
     wisps_watch_tick(frame);
     wisps_rtdump_tick(frame);
     wisps_keys_tick(frame);
+    if (frame == 1 && getenv("WISPS_ICALL_SIGS")) {     // installer: icall signatures, then quit
+        bridge_dump_icall_sigs(getenv("WISPS_ICALL_SIGS"));
+        fflush(NULL);
+        _exit(0);
+    }
     plugins_wwise_debug(frame);
     const char *sample_at = getenv("WISPS_SAMPLE_AT");   // "<frame>[:<seconds>]": profile with macOS sample(1)
     if (sample_at && frame == atoi(sample_at)) {
