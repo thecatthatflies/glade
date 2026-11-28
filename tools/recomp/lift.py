@@ -308,6 +308,8 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
             # The callee returns for us.
             return f"{{ uint64_t t_ = {read(o[0], 8)}; {SPILL} rt_call(c, t_); {RELOAD} goto out; }}"
         target = int(t.group(1), 16)
+        if target not in labels and FUNC[0] <= target < FUNC[1]:
+            raise Unsupported(f"jump to {target:#x}, between decoded instructions (data in the code?)")
         if target not in labels:                 # a tail call to another function
             tail = f"{{ {SPILL} rt_call(c, 0x{target:x}ull); {RELOAD} goto out; }}"
             return tail if mn == "jmp" else f"if (CC_{CONDS[mn[1:]]}) {tail}"
@@ -573,6 +575,7 @@ def disassemble_all(dll, pe, sections=(".text", "il2cpp")):
 
 
 SWITCHES = {}       # va of a `jmp reg` -> the targets of its jump table (set per function)
+FUNC = [0, 0]       # the function being lifted: [start, end)
 TABLE_LOAD = re.compile(r"^(e\w+|r\w+d), dword ptr \[(\w+) \+ 4\*(\w+) \+ (0x[0-9a-f]+)\]$")
 
 
@@ -610,7 +613,11 @@ def find_switches(insns, pe, start, end):
 
 
 def lift_function(dll, start, end, insns=None, pe=None):
-    if insns is None:
+    # A linear sweep over a whole section (disassemble_all) can run out of step after data in the
+    # code, such as the previous function's jump table, and swallow this function's first bytes.
+    # Disassembling from the function's own start fixes the start; lift_insn rejects jumps that
+    # land between decoded instructions, which is what a misstep later on looks like.
+    if insns is None or not insns or insns[0][0] != start:
         insns = disassemble(dll, start, end)
     insns = list(insns)
     while insns and insns[-1][1] == "int3":
@@ -618,6 +625,7 @@ def lift_function(dll, start, end, insns=None, pe=None):
     if not insns:
         raise Unsupported("empty")
     labels = {va for va, _, _ in insns}
+    FUNC[:] = [start, end]
     SWITCHES.clear()
     SWITCHES.update(find_switches(insns, pe, start, end))
     targets = {x for ts in SWITCHES.values() for x in ts}
