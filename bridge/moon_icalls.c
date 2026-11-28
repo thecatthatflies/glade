@@ -766,6 +766,7 @@ void moon_register_icalls(void (WINAPI *add)(const char *, void *)) {
 void wisps_watch_tick(int frame);         // watch.c
 void wisps_rtdump_tick(int frame);        // rtdump.c
 void wisps_mtl_trace_frame(int on);       // mtltrace.m
+void wisps_keys_tick(int frame);          // keys.m
 static const char *obj_name(void *o, char *buf, size_t n);
 static int g_frame;                        // frames seen by frame_timings_capture
 static WINAPI void frame_timings_capture(void) {
@@ -825,6 +826,7 @@ static WINAPI void frame_timings_capture(void) {
     }
     wisps_watch_tick(frame);
     wisps_rtdump_tick(frame);
+    wisps_keys_tick(frame);
     static int mtl_frame = -1;
     if (mtl_frame == -1) mtl_frame = getenv("WISPS_MTL_TRACE") ? atoi(getenv("WISPS_MTL_TRACE")) : 0;
     if (mtl_frame > 0) wisps_mtl_trace_frame(frame >= mtl_frame && frame <= mtl_frame + 1);   // two frames: one full frame sits between hooks
