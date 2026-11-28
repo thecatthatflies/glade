@@ -11,6 +11,7 @@
 #define CPU_SIZE 384        // sizeof(cpu_t): 16 gprs, 16 xmm registers
 #define ST_SIDE_SP 0
 #define ST_FN 8
+#define ST_NATIVE_SLOT 16
 
 .macro THREAD_STATE reg
     mov \reg, [rip + _rt_tls_off]
@@ -51,6 +52,8 @@ _call_native:
     mov rsp, [rdi + 32]
     mov rdi, [rdi + 56]
     call [r11 + ST_FN]
+    .globl _call_native_ret
+_call_native_ret:                       // the unwinder maps this back (rt_return_fixup)
     THREAD_STATE r11
     mov r11, [r11 + ST_SIDE_SP]         // our frame: [0] saved side sp, [8] c
     mov r11, [r11 + 8]
@@ -93,6 +96,8 @@ _rt_entry:
     THREAD_STATE r11
     test r11, r11
     jz 2f
+    cmp rsp, [r11 + ST_NATIVE_SLOT]     // above the innermost call into original code: an
+    jae 2f                              // exception unwound past it
 1:  lock inc qword ptr [rip + _rt_entries]
     mov [r11 + ST_FN], r10
     mov r10, [r11 + ST_SIDE_SP]
@@ -144,8 +149,9 @@ _rt_entry:
     sub rsp, 8                          // it is still in its slot
     ret
 
-2:  // First lifted call on this thread: set up its state (Windows code has no red zone, so the
-    // stack below rsp is ours; 8 pushes + 104 keep the SysV call 16-byte aligned).
+2:  // First lifted call on this thread, or cleanup after an exception (rt_thread_enter). Windows
+    // code has no red zone, so the stack below rsp is ours; 8 pushes + 104 keep the SysV call
+    // 16-byte aligned.
     push rax
     push rcx
     push rdx
@@ -158,7 +164,8 @@ _rt_entry:
     .irp i, 0,1,2,3,4,5
     movdqu [rsp + 16 * \i], xmm\i
     .endr
-    call _rt_thread_init
+    lea rdi, [rsp + 168]                // rsp at entry
+    call _rt_thread_enter
     .irp i, 0,1,2,3,4,5
     movdqu xmm\i, [rsp + 16 * \i]
     .endr

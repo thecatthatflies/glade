@@ -19,11 +19,35 @@ rt_thread *rt_thread_init(void) {
     rt_thread *t = pthread_getspecific(rt_key);
     if (t) return t;
     uint8_t *stack = mmap(NULL, SIDE_STACK_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    t = (rt_thread *)(stack + SIDE_STACK_SIZE - 64);      // the state sits at the top of its stack
+    t = (rt_thread *)(stack + SIDE_STACK_SIZE - ((sizeof(rt_thread) + 63) & ~63ul));   // state on top
     t->side_sp = (uint64_t)(uintptr_t)t & ~15ull;
     t->fn = 0;
+    t->native_slot = ~0ull;
+    t->nshadow = 0;
     pthread_setspecific(rt_key, t);
     return t;
+}
+
+// rt_entry's slow path: first lifted code on this thread, or an exception has unwound past calls
+// into original code that lifted code made (their frames, and the lifted frames that made them,
+// are gone; give their side stack back).
+void rt_thread_enter(uint64_t guest_rsp) {
+    rt_thread *t = rt_thread_init();
+    while (t->nshadow && t->shadow[t->nshadow - 1].slot <= guest_rsp) {
+        t->side_sp = t->shadow[t->nshadow - 1].side_sp;
+        t->nshadow--;
+    }
+    t->native_slot = t->nshadow ? t->shadow[t->nshadow - 1].slot : ~0ull;
+}
+
+extern char call_native_ret[];
+uint64_t rt_return_fixup(uint64_t rip, uint64_t rsp) {
+    if (rip != (uint64_t)(uintptr_t)call_native_ret) return 0;
+    rt_thread *t = pthread_getspecific(rt_key);
+    if (!t) return 0;
+    for (uint64_t i = t->nshadow; i-- > 0;)
+        if (t->shadow[i].slot == rsp - 8) return t->shadow[i].ra;
+    return 0;
 }
 
 lifted_fn rt_lookup(uint64_t va) {
@@ -44,10 +68,19 @@ void rt_call(cpu_t *c, uint64_t target) {
     // old value back afterwards: for a tail call it is our own caller's return address, which
     // rt_entry returns through.
     uint64_t ra = LD64(c->gpr[RSP]);
+    rt_thread *t = rt_thread_init();
+    if (t->nshadow == RT_SHADOW_MAX) __builtin_trap();
+    rt_shadow *sh = &t->shadow[t->nshadow++];
+    sh->slot = c->gpr[RSP];
+    sh->ra = ra;
+    sh->side_sp = t->side_sp;
+    uint64_t outer = t->native_slot;
+    t->native_slot = sh->slot;
     c->gpr[RSP] += 8;
-    rt_thread_init();
     call_native(c, target);
     ST64(c->gpr[RSP] - 8, ra);
+    t->nshadow--;
+    t->native_slot = outer;
 }
 
 // Sends calls to the original function at va to the lifted one: `mov r10, f; mov r11, rt_entry;

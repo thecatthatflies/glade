@@ -115,8 +115,20 @@ void rt_call(cpu_t *c, uint64_t target);
 // before the call), and stores the registers it returns with back into c. Reentrant.
 void call_native(cpu_t *c, uint64_t fn);
 // Per-thread state for crossing between lifted and original code (call_native_x86.S).
-typedef struct { uint64_t side_sp, fn; } rt_thread;
+// For each call from lifted code into original code that is still running: where its return
+// address sits on the x86 stack, the original return address (the thunk's is there meanwhile),
+// and the side stack pointer to go back to if an exception unwinds past it.
+#define RT_SHADOW_MAX 4096
+typedef struct { uint64_t slot, ra, side_sp; } rt_shadow;
+typedef struct {
+    uint64_t side_sp, fn;                    // used by call_native_x86.S at these offsets
+    uint64_t native_slot;                    // slot of the innermost such call, or ~0
+    uint64_t nshadow;
+    rt_shadow shadow[RT_SHADOW_MAX];
+} rt_thread;
 rt_thread *rt_thread_init(void);
+// The unwinder's view of a frame that returns into call_native: the original return address.
+uint64_t rt_return_fixup(uint64_t rip, uint64_t rsp);
 // Patching original functions to run their lifted versions.
 #define RT_PATCH_SIZE 23
 int rt_patch(uint64_t va, lifted_fn f);
