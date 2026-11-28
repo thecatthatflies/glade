@@ -239,10 +239,20 @@ static int unwind_native(CONTEXT64 *c) {
     return 0;
 }
 
+// Code recompiled from the DLL (tools/recomp) calls original code through a thunk, so the return
+// address in such a frame is the thunk's. A recompiled-code runtime sets this to map it back to
+// the original return address (0: not one of its frames); the frame layout is the original's.
+__attribute__((visibility("default"))) uint64_t (*wisps_seh_return_fixup)(uint64_t rip, uint64_t rsp);
+static void fix_return(CONTEXT64 *c) {
+    uint64_t r;
+    if (wisps_seh_return_fixup && (r = wisps_seh_return_fixup(c->Rip, c->Rsp))) c->Rip = r;
+}
+
 // Unwind the frame described by d->ContextRecord into *out, filling the dispatcher context.
 // Returns 0, or -1 when the frame is not in the DLL (stop walking).
 static int unwind_frame(int type, DISPCTX *d, CONTEXT64 *out) {
     *out = *d->ContextRecord;
+    fix_return(out);
     d->ControlPc = out->Rip;
     d->LanguageHandler = d->HandlerData = NULL;
     d->FunctionEntry = NULL;
@@ -332,6 +342,9 @@ static void dispatch(EXCREC *rec, CONTEXT64 *orig) {
     d.ContextRecord = &ctx;
     for (int depth = 0; depth < 4096; depth++) {
         if (unwind_frame(UNW_EHANDLER, &d, &next) < 0) break;
+        if (getenv_flag_trace() && d.ImageBase)
+            fprintf(stderr, "[exc]   frame %d: dll+%#llx%s\n", depth, (unsigned long long)(d.ControlPc - d.ImageBase),
+                    d.LanguageHandler ? " (has a handler)" : "");
         if (d.LanguageHandler) {
             int r = seh_call_handler(d.LanguageHandler, rec, d.EstablisherFrame, &ctx, &d, orig);
             rec->Flags &= EXC_NONCONTINUABLE;
@@ -424,6 +437,7 @@ __attribute__((noinline)) WINAPI uint16_t s_RtlCaptureStackBackTrace(DWORD skip,
     uint16_t n = 0;
     for (int depth = 0; depth < 256 && n < count; depth++) {
         uint64_t base;
+        fix_return(&c);
         RTFUNC *fe = lookup(c.Rip, &base);
         if (!base) break;
         if (depth >= (int)skip) { frames[n++] = (void *)c.Rip; h = h * 31 + (uint32_t)c.Rip; }
