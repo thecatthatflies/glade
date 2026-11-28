@@ -60,11 +60,12 @@ input), packaging, and then replacing the compatibility layer with recompiled na
    Joy-Con), keyboard and mouse. Saves in `~/Library/Application Support/Ori and the Will of
    the Wisps`, logs in `~/Library/Logs/Ori and the Will of the Wisps`. Xbox GDK and CEF stubbed.
 4. **Installer and releases.** `tools/installer/`: a setup script that checks the player's copy
-   (SHA-256 of `GameAssembly.dll` and `global-metadata.dat` for 1.0.8978.0), unpacks Unity
-   2018.4.24f1's Mac player, converts the data and shaders and builds the app into
-   `~/Applications`; a SwiftUI installer app and an `Install ... .command` around it.
-   `tools/release/` makes the versioned DMG that GitHub releases ship. The DMG holds no game
-   files and no Unity binaries.
+   with `tools/check_game.py` (readable files, SHA-256 of `GameAssembly.dll` and
+   `global-metadata.dat` for 1.0.8978.0), gets Unity 2018.4.24f1's Mac player (the player's own
+   download, or fetched straight from Unity's servers on their Mac, never rehosted by this
+   project), converts the data and shaders and builds the app into `~/Applications`; a SwiftUI
+   installer app and an `Install ... .command` around it. `tools/release/` makes the versioned
+   DMG that GitHub releases ship. The DMG holds no game files and no Unity binaries.
 5. **Static recompilation to arm64.** `tools/recomp/` translates `GameAssembly.dll`'s 143,202
    functions from x86-64 to C ahead of time (MS x64 ABI and SEH unwinding kept explicit), with a
    runtime fallback that translates and caches any code the AOT pass missed (indirect calls,
@@ -113,6 +114,11 @@ calls); the bridge keeps a keyword table and maps them to the stock string calls
 `FrameTimingManager` reports no timings (no Metal backend in 2018.4). `RtlCaptureStackBackTrace`
 walks the DLL's frames, so every managed exception has a stack trace. The remaining exceptions are
 Wwise and the render pipeline, both expected without graphics and audio.
+
+### 2026-11-28: bring your own game, checked
+`tools/check_game.py` runs before any conversion or build: the game code must be readable as
+plain files (nothing is decrypted or worked around) and match 1.0.8978.0 by SHA-256, with a clear
+error otherwise. README: a Legal section.
 
 ### 2026-11-28: repository ready to publish
 README, GPL-3.0, this plan. No game content in the tree or its history; `.gitignore` blocks
