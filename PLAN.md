@@ -273,3 +273,13 @@ draws them with the GUI camera's matrices. Stock culling dropped them. The culli
 culls those layers a second time inside a huge frustum and hands that result to DrawRenderers
 calls limited to them. The title screen is complete except for a dark band along the bottom,
 running at about 65 fps under Rosetta. Next: input, to get past "Press any key".
+
+### 2026-11-28: keyboard input, menus and the prologue
+Keyboard input works as it is: the game reads Unity's `Input`, which the Mac player provides.
+`WISPS_PRESS_KEY` posts key presses into the player's own event queue at chosen frames, so
+automated runs can drive the menus. Return goes from "Press any key" to the main menu, the save
+slot screen (three empty slots, keyboard prompts), difficulty select and on into the prologue
+cutscene, which plays with water reflections. A crash on entering the prologue came from the
+no-cull pairing outliving its frame; fixed. Open: the dark band (now a slab across the water),
+probably one of Moon's culling categories (water, darkening) that are not emulated yet;
+frame rate drops to 35-65 fps in the prologue under Rosetta; saves not tried yet.
