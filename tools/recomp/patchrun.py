@@ -61,6 +61,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dll", nargs="?", default=os.path.join(ROOT, "build/WotW.app/Contents/Frameworks/GameAssembly.dll"))
     ap.add_argument("--sample", type=int, help="lift a random sample of this many functions instead")
+    ap.add_argument("--all", action="store_true", help="lift every function in the DLL")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--seconds", type=int, default=150)
     ap.add_argument("--va", nargs="*", default=[], help="also lift and patch the functions containing these addresses")
@@ -69,7 +70,9 @@ def main():
     a = ap.parse_args()
     pe = fo.PE(a.dll)
     bounds = {pe.base + s: pe.base + e for s, e in pe.funcs}
-    if a.sample:
+    if a.all:
+        want = set(bounds)
+    elif a.sample:
         want = list(bounds)
         random.Random(a.seed).shuffle(want)
         want = set(want[:a.sample])
@@ -84,38 +87,81 @@ def main():
         if f:
             want.add(pe.base + f[0])
     starts = sorted(want)
-    insns = collections.defaultdict(list)
-    for va, mn, ops in lift.disassemble_all(a.dll, pe):
-        i = bisect.bisect_right(starts, va) - 1
-        if i >= 0 and va < bounds[starts[i]]:
-            insns[starts[i]].append((va, mn, ops))
     entries = function_entries(pe)
     out = os.path.join(ROOT, "build/recomp/patchrun")
     os.makedirs(os.path.join(out, "mods"), exist_ok=True)
-    lifted, patch = [], []
-    with open(os.path.join(out, "lifted.c"), "w") as f:
-        f.write('#include "recomp.h"\n')
-        for start in starts:
-            try:
-                f.write(lift.lift_function(a.dll, start, bounds[start], insns[start], pe))
-            except lift.Unsupported:
-                continue
-            lifted.append(start)
-            if patchable(start, insns[start], entries):
-                patch.append(start)
+    for old in os.listdir(out):
+        if old.startswith("lifted") and (old.endswith(".c") or old.endswith(".o")):
+            os.remove(os.path.join(out, old))
+
+    # One streaming pass: each wanted function is lifted as soon as the sweep leaves it and written
+    # into chunk files of CHUNK functions, compiled in parallel below.
+    CHUNK = 2500
+    lifted, patch, chunk_files = [], [], []
+    state = {"f": None, "n": 0}
+
+    def emit(start, ins):
+        try:
+            code = lift.lift_function(a.dll, start, bounds[start], ins, pe)
+        except lift.Unsupported:
+            return
+        if state["f"] is None or state["n"] == CHUNK:
+            if state["f"]:
+                state["f"].close()
+            chunk_files.append(os.path.join(out, f"lifted_{len(chunk_files):03d}.c"))
+            state["f"], state["n"] = open(chunk_files[-1], "w"), 0
+            state["f"].write('#include "recomp.h"\n')
+        state["f"].write(code)
+        state["n"] += 1
+        lifted.append(start)
+        if patchable(start, ins or lift.disassemble(a.dll, start, bounds[start]), entries):
+            patch.append(start)
+
+    nxt, cur, cur_ins = 0, None, []
+    for va, mn, ops in lift.disassemble_all(a.dll, pe):
+        if cur is not None and va >= bounds[cur]:
+            emit(cur, cur_ins)
+            cur = None
+        while nxt < len(starts) and starts[nxt] < va:        # a start the sweep stepped over
+            if cur is None or starts[nxt] != cur:
+                emit(starts[nxt], None)                       # lift_function re-disassembles it
+            nxt += 1
+        if nxt < len(starts) and starts[nxt] == va:
+            cur, cur_ins = va, []
+            nxt += 1
+        if cur is not None:
+            cur_ins.append((va, mn, ops))
+    if cur is not None:
+        emit(cur, cur_ins)
+    if state["f"]:
+        state["f"].close()
+    lifted.sort()
+    patch.sort()
+    table = os.path.join(out, "lifted_table.c")
+    with open(table, "w") as f:
+        f.write('#include "recomp.h"\n' + "".join(f"void f_{v:x}(cpu_t *);\n" for v in lifted))
         f.write("const lifted_entry lifted_table[] = {\n" + "".join(f"  {{0x{v:x}ull, f_{v:x}}},\n" for v in lifted))
         f.write(f"}};\nconst unsigned lifted_count = {len(lifted)};\n")
         f.write("const uint64_t patch_list[] = {\n" + "".join(f"  0x{v:x}ull,\n" for v in patch) + "  0};\n")
         f.write(f"const unsigned patch_count = {len(patch)};\n")
-    print(f"{len(want)} functions, {len(lifted)} lifted, {len(patch)} to patch")
+    print(f"{len(want)} functions, {len(lifted)} lifted, {len(patch)} to patch, {len(chunk_files)} C files", flush=True)
     for v in a.va:
         f = pe.func_at(int(v, 16) - pe.base)
         st = pe.base + f[0] if f else None
         print(f"  {v}: function {st:#x}, " + ("patched" if st in patch else "lifted, not patchable" if st in lifted else "not lifted"))
+
+    # Compile in parallel at low priority (the Mac stays usable), then link.
+    import concurrent.futures
     rt = os.path.join(HERE, "rt")
-    subprocess.run(["clang", "-arch", "x86_64", "-O1", "-w", "-dynamiclib", "-undefined", "dynamic_lookup",
-                    f"-I{rt}", f"-I{os.path.join(HERE, '..', 'mods')}", os.path.join(out, "lifted.c"),
-                    os.path.join(rt, "rt.c"), os.path.join(rt, "call_native_x86.S"), os.path.join(rt, "patchmod.c"),
+    flags = ["-arch", "x86_64", "-O1", "-w", f"-I{rt}", f"-I{os.path.join(HERE, '..', 'mods')}"]
+    srcs = chunk_files + [table, os.path.join(rt, "rt.c"), os.path.join(rt, "call_native_x86.S"), os.path.join(rt, "patchmod.c")]
+    objs = [os.path.join(out, os.path.basename(x) + ".o") for x in srcs]
+
+    def cc(pair):
+        subprocess.run(["nice", "-n", "15", "clang", *flags, "-c", pair[0], "-o", pair[1]], check=True)
+    with concurrent.futures.ThreadPoolExecutor(max(1, (os.cpu_count() or 4) - 2)) as ex:
+        list(ex.map(cc, zip(srcs, objs)))
+    subprocess.run(["clang", "-arch", "x86_64", "-dynamiclib", "-undefined", "dynamic_lookup", *objs,
                     "-o", os.path.join(out, "mods", "lifted.dylib")], check=True)
     if a.build_only:
         return
