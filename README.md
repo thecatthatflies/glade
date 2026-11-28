@@ -1,31 +1,27 @@
-# wisps-port: Ori and the Will of the Wisps, native on macOS
+# Ori and the Will of the Wisps on Mac
 
 <!-- Screenshots go here once the game renders on Metal. -->
 
-A native macOS port engine for *Ori and the Will of the Wisps* (PC, Microsoft Store / Xbox app
-version 1.0.8978.0). The game's own Windows code (`GameAssembly.dll`, Unity 2018.4 IL2CPP) runs
-inside Unity's stock macOS player: our PE loader maps it, Win32 shims stand in for Windows, and
-an IL2CPP bridge connects it to the Mac player, including the engine API that Moon Studios added
-to their customised Unity. The game's data is converted to the Mac player's format and its
-Direct3D 11 shaders are translated to Metal. There is no Wine and no virtual machine. The game
-code still runs as x86-64 under Rosetta 2; static recompilation to native arm64 is planned.
+A native macOS port engine for the PC version of *Ori and the Will of the Wisps*.
+
+**Status: not playable yet.** Headless (no window, no sound), the first scene loads and the game
+loop runs for minutes without crashing. Next: graphics, audio, controllers and saves
+([PLAN.md](PLAN.md)).
 
 You need your own copy of the game. This repository contains no game code, executables,
 artwork, sound or video. The tools take the files from your install and build the app on your
 Mac. Nothing it builds is meant to be shared.
 
-This project is not affiliated with or endorsed by Moon Studios, Xbox Game Studios or
-Microsoft. Ori and the Will of the Wisps is a trademark of its owners.
+## How it works
 
-**Status: not playable yet.** Headless (no window, no sound), the player loads the first scene
-and runs the game loop for minutes without crashing. Next: rendering on Metal, then audio,
-controllers and saves. See [PLAN.md](PLAN.md).
+The game's own Windows code runs inside Unity's macOS player: our loader stands in for Windows,
+and a bridge connects that code to the Mac player, including the extra engine features Moon
+Studios added to their version of Unity. The game's data is converted to the Mac format and its
+shaders are translated to Metal. There is no Wine and no virtual machine; for now the game code
+runs under Rosetta 2, and a recompile to native arm64 is planned.
 
-## Play it on your Mac
-
-Not yet. The goal is a release DMG with an installer app: point it at your copy of the game, it
-checks the files and builds the game on your Mac. Until then, developers can build it by hand
-(below).
+More: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (each part in detail, and everything found
+along the way) and [PLAN.md](PLAN.md) (roadmap and progress log).
 
 ## What works
 
@@ -92,17 +88,6 @@ build/WotW.app/Contents/MacOS/UnityPlayer -batchmode -nographics -logFile -
 
 `build/` is generated from your copy of the game and git-ignored; never commit it, and never
 share `build/WotW.app` (it holds converted game data and Unity's player).
-
-## How it works
-
-The game's own Windows code runs inside Unity's macOS player: our loader stands in for Windows,
-and a bridge connects that code to the Mac player, including the extra engine features Moon
-Studios added to their version of Unity. The game's data is converted to the Mac format and its
-shaders are translated to Metal. There is no Wine and no virtual machine; for now the game code
-runs under Rosetta 2, and a recompile to native arm64 is planned.
-
-More: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (each part in detail, and everything found
-along the way) and [PLAN.md](PLAN.md) (roadmap and progress log).
 
 ## Legal
 
