@@ -54,6 +54,11 @@ CASES = [
     "movd xmm0, eax", "movq xmm1, rcx", "movd edx, xmm2", "movq r8, xmm3", "movss xmm4, [rdi]", "movsd xmm5, [rsi]",
     "movss [rdi], xmm6", "movsd xmm7, xmm8", "movaps xmm9, xmm10", "movups xmm11, [rdi]", "movdqu [rsi], xmm12",
     "psrldq xmm0, 3", "pslldq xmm1, 5",
+    # addresses: the library is slid by dyld, so these check the lifter's slide-relative addresses
+    "lea rax, [rip + _data]", "mov rcx, qword ptr [rip + _data + 8]", "movups xmm0, [rip + _data]",
+    "mov qword ptr [rip + _counter], rcx\nadd qword ptr [rip + _counter], 7\nmov rax, qword ptr [rip + _counter]",
+    "call _helper", "mov rdx, r9\ncall _helper\nadd rax, rdx", "jmp _helper",
+    "lea rax, [rip + _helper]\ncall rax",
 ]
 
 
@@ -64,7 +69,8 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     asm = os.path.join(OUT, "tests.S")
     with open(asm, "w") as f:
-        f.write(".intel_syntax noprefix\n.text\n")
+        f.write(".intel_syntax noprefix\n.data\n.p2align 4\n_data: .quad 0x1122334455667788, 0x99aabbccddeeff00\n"
+                "_counter: .quad 0\n.text\n.p2align 4\n_helper:\n  lea rax, [rcx + 42]\n  ret\n")
         for i, case in enumerate(CASES):
             f.write(f".globl _t_{i}\n.p2align 4\n_t_{i}:\n" + "".join(f"  {x}\n" for x in case.split("\n")) + "  ret\n")
     lib = os.path.join(OUT, "tests.dylib")
@@ -77,13 +83,13 @@ def main():
     for i, case in enumerate(CASES):
         va = addr[f"_t_{i}"]
         try:
-            lifted.append(lift.lift_function(lib, va, end[va]).replace(f"f_{va:x}", f"lifted_{i}"))
+            lifted.append(lift.lift_function(lib, va, end[va], slide="insn_slide").replace(f"f_{va:x}", f"lifted_{i}"))
             entries.append(f'  {{"t_{i}", lifted_{i}, "{case.replace(chr(10), "; ")}"}},\n')
         except lift.Unsupported as e:
             print(f"not lifted: {case.replace(chr(10), '; ')}: {e}")
     src = os.path.join(OUT, "lifted_tests.c")
     with open(src, "w") as f:
-        f.write('#include "recomp.h"\n' + "".join(lifted))
+        f.write('#include "recomp.h"\nuint64_t insn_slide;\n' + f"const uint64_t insn_t0_va = 0x{addr['_t_0']:x}ull;\n" + "".join(lifted))
         f.write("typedef struct { const char *name; lifted_fn fn; const char *text; } insn_test;\n")
         f.write("const insn_test insn_tests[] = {\n" + "".join(entries) + "};\n")
         f.write(f"const unsigned insn_test_count = {len(entries)};\n")

@@ -109,7 +109,7 @@ def parse_operand(text, next_va):
                 except ValueError:
                     raise Unsupported(f"operand {t!r}")    # data decoded as code (e.g. "r18")
         if rip:
-            return Operand("mem", size, addr=f"0x{(next_va + disp) & (2**64 - 1):x}ull")
+            return Operand("mem", size, addr=absolute(next_va + disp))
         parts = []
         if base is not None:
             parts.append(r(base))
@@ -317,8 +317,8 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
         # The target is computed before the return address is pushed ([rsp+x] sees the old rsp).
         (t,) = o if o else (None,)
         tgt = re.match(r"0x([0-9a-f]+)", ops.strip())
-        texpr = f"0x{int(tgt.group(1), 16):x}ull" if tgt else read(t, 8)
-        return (f"{{ uint64_t t_ = {texpr}; r4_ -= 8; ST64(r4_, 0x{next_va:x}ull); {SPILL} "
+        texpr = absolute(int(tgt.group(1), 16)) if tgt else read(t, 8)
+        return (f"{{ uint64_t t_ = {texpr}; r4_ -= 8; ST64(r4_, {absolute(next_va)}); {SPILL} "
                 f"rt_call(c, t_); {RELOAD} }}")
     if mn == "jmp" or (mn.startswith("j") and mn[1:] in CONDS):
         t = re.match(r"0x([0-9a-f]+)", ops.strip())
@@ -329,7 +329,8 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
                 # A switch: every table entry is a label here. The bounds check before the table
                 # keeps the index in range, so any other target is unreachable.
                 cases = " ".join(f"case 0x{x:x}ull: goto L_{x:x};" for x in sorted(set(SWITCHES[va])))
-                return f"switch ({read(o[0], 8)}) {{ {cases} default: __builtin_trap(); }}"
+                idx = f"{read(o[0], 8)} - S_" if SLIDE[0] else read(o[0], 8)
+                return f"switch ({idx}) {{ {cases} default: __builtin_trap(); }}"
             # Through memory or a register: a tail call (import thunk, vtable, a cached target).
             # The callee returns for us.
             return f"{{ uint64_t t_ = {read(o[0], 8)}; {SPILL} rt_call(c, t_); {RELOAD} goto out; }}"
@@ -341,7 +342,7 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
             # splits code), not a tail call. Running it through rt_call would break the frame.
             raise Unsupported(f"jump to {target:#x}, inside other code")
         if target not in labels:                 # a tail call to another function
-            tail = f"{{ {SPILL} rt_call(c, 0x{target:x}ull); {RELOAD} goto out; }}"
+            tail = f"{{ {SPILL} rt_call(c, {absolute(target)}); {RELOAD} goto out; }}"
             return tail if mn == "jmp" else f"if (CC_{CONDS[mn[1:]]}) {tail}"
         go = f"goto L_{target:x};"
         return go if mn == "jmp" else f"if (CC_{CONDS[mn[1:]]}) {go}"
@@ -719,6 +720,16 @@ def disassemble_range(path, start, end):
 
 
 PADDING = ("int3", "nop", "data16")
+# An image that dyld slides (Mach-O): the name of the variable holding its slide, which every
+# absolute address in its lifted code is relative to. None for GameAssembly, which the loader
+# maps at its preferred base.
+SLIDE = [None]
+
+
+def absolute(a):
+    """An address in the image as C: the address itself, or slide + address."""
+    a &= 2**64 - 1
+    return f"(S_ + 0x{a:x}ull)" if SLIDE[0] else f"0x{a:x}ull"
 
 
 SWITCHES = {}       # va of a `jmp reg` -> the targets of its jump table (set per function)
@@ -793,7 +804,8 @@ def find_switches(insns, pe, start, end):
     return out
 
 
-def lift_function(dll, start, end, insns=None, pe=None):
+def lift_function(dll, start, end, insns=None, pe=None, slide=None):
+    SLIDE[0] = slide
     # A linear sweep over a whole section (disassemble_all) can run out of step after data in the
     # code, such as the previous function's jump table, and swallow this function's first bytes.
     # Disassembling from the function's own start fixes the start; lift_insn rejects jumps that
@@ -873,6 +885,7 @@ def lift_function(dll, start, end, insns=None, pe=None):
     store = SPILL
     xmm = "; ".join(f"memcpy(&x{i}_, c->xmm[{i}], 16)" for i in range(16))
     return (f"void f_{start:x}(cpu_t *c) {{\n"
+            + (f"  const uint64_t S_ = {slide};\n" if slide else "") +
             f"  uint64_t {regs};\n"
             f"  xmm_t {', '.join(f'x{i}_' for i in range(16))}; {xmm};\n"
             f"  int fk = FK_LOGIC, fsz = 8; uint64_t fa = 0, fb = 0, fr = 0;\n"

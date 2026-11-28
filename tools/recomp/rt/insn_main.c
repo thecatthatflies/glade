@@ -67,6 +67,9 @@ int main(int argc, char **argv) {
     void *lib = dlopen(getenv("INSN_LIB"), RTLD_NOW);
     if (!lib) { fprintf(stderr, "%s\n", dlerror()); return 2; }
     rt_thread_init();
+    extern uint64_t insn_slide;
+    extern const uint64_t insn_t0_va;
+    insn_slide = (uint64_t)(uintptr_t)dlsym(lib, "t_0") - insn_t0_va;   // where dyld put the library
     int failed = 0;
     for (unsigned t = 0; t < insn_test_count; t++) {
         const insn_test *it = &insn_tests[t];
