@@ -254,9 +254,4 @@ WINAPI DWORD s_GetNetworkParams(void *info, DWORD *len) { (void)info; (void)len;
 extern uint8_t *pe_image_base_for_diag;
 // RaiseException and the Rtl* unwind API: see seh.c / seh_asm.S.
 
-// IL2CPP asks for the native call stack when it builds a managed exception's stack trace.
-// Windows x64 code has no frame-pointer chain to walk (it uses .pdata unwinding), so report no
-// frames for now: exceptions still work, their StackTrace is just empty.
-WINAPI uint16_t s_RtlCaptureStackBackTrace(DWORD skip, DWORD count, void **frames, DWORD *hash) {
-    (void)skip; (void)count; (void)frames; if (hash) *hash = 0; return 0;
-}
+// RtlCaptureStackBackTrace walks the DLL frames with the .pdata unwinder: see seh.c.

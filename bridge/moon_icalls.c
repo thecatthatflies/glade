@@ -395,7 +395,67 @@ static WINAPI void cb_set_global_vec_array_ex(void *cb, int name, int count, voi
     MAC(sv, void (*)(void *, int, void *), "Rendering.CommandBuffer::SetGlobalVectorArray");
     sv(cb, name, values);
 }
-static WINAPI int shader_keyword_to_id(void *s) { MAC(f, int (*)(void *), "Shader::PropertyToID"); return f(s); }
+// ---- shader keywords by ID ----------------------------------------------------------------
+// Moon's engine identifies shader keywords by int (Shader.KeywordToID(string), then
+// Material/Shader/CommandBuffer Enable/DisableKeyword(int)); stock 2018.4 only takes strings.
+// KeywordToID hands out stable IDs and keeps each keyword's managed string pinned (GC handle),
+// so the int overloads can call the stock string icalls. The int overloads are registered
+// under their full signatures ("...(System.Int32)"), which IL2CPP looks up before the bare
+// name the Mac player registered for the string versions.
+typedef struct { void *klass, *monitor; int32_t length; uint16_t chars[]; } Str;   // Il2CppString
+static void **kw_str;
+static int kw_count, kw_cap;
+static os_unfair_lock kw_lock = OS_UNFAIR_LOCK_INIT;
+static WINAPI int shader_keyword_to_id(void *s) {
+    Str *str = s;
+    if (!str) return -1;
+    DLL(gchandle_new, uint32_t (WINAPI *)(void *, bool), "il2cpp_gchandle_new");
+    os_unfair_lock_lock(&kw_lock);
+    for (int i = 0; i < kw_count; i++) {
+        Str *k = kw_str[i];
+        if (k->length == str->length && !memcmp(k->chars, str->chars, (size_t)str->length * 2)) {
+            os_unfair_lock_unlock(&kw_lock);
+            return i;
+        }
+    }
+    if (kw_count == kw_cap) {
+        kw_cap = kw_cap ? kw_cap * 2 : 256;
+        kw_str = realloc(kw_str, (size_t)kw_cap * sizeof *kw_str);
+    }
+    gchandle_new(str, true);   // pinned forever: keywords are a small fixed set
+    kw_str[kw_count] = str;
+    int id = kw_count++;
+    os_unfair_lock_unlock(&kw_lock);
+    return id;
+}
+static void *kw(int id) {
+    os_unfair_lock_lock(&kw_lock);
+    void *s = id >= 0 && id < kw_count ? kw_str[id] : NULL;
+    os_unfair_lock_unlock(&kw_lock);
+    if (!s) fprintf(stderr, "[moon] unknown shader keyword id %d\n", id);
+    return s;
+}
+static WINAPI void mat_enable_kw(void *m, int id) {
+    MAC(f, void (*)(void *, void *), "Material::EnableKeyword"); void *s = kw(id); if (s) f(m, s);
+}
+static WINAPI void mat_disable_kw(void *m, int id) {
+    MAC(f, void (*)(void *, void *), "Material::DisableKeyword"); void *s = kw(id); if (s) f(m, s);
+}
+static WINAPI bool mat_is_kw_enabled(void *m, int id) {
+    MAC(f, bool (*)(void *, void *), "Material::IsKeywordEnabled"); void *s = kw(id); return s && f(m, s);
+}
+static WINAPI void shader_enable_kw(int id) {
+    MAC(f, void (*)(void *), "Shader::EnableKeyword"); void *s = kw(id); if (s) f(s);
+}
+static WINAPI void shader_disable_kw(int id) {
+    MAC(f, void (*)(void *), "Shader::DisableKeyword"); void *s = kw(id); if (s) f(s);
+}
+static WINAPI void cb_enable_kw(void *cb, int id) {
+    MAC(f, void (*)(void *, void *), "Rendering.CommandBuffer::EnableShaderKeyword"); void *s = kw(id); if (s) f(cb, s);
+}
+static WINAPI void cb_disable_kw(void *cb, int id) {
+    MAC(f, void (*)(void *, void *), "Rendering.CommandBuffer::DisableShaderKeyword"); void *s = kw(id); if (s) f(cb, s);
+}
 static WINAPI void graph_evaluate_animation(void *graph, float dt) {
     MAC(f, void (*)(void *, float), "Playables.PlayableGraph::Evaluate_Injected");
     f(graph, dt);
@@ -648,6 +708,11 @@ static const struct { const char *name; void *fn; } moon_icalls[] = {
     E("Screen::get_hdrAllowed", get_g_hdr_allowed), E("Screen::set_hdrAllowed", set_g_hdr_allowed),
     E("Screen::get_hdrCompatible", screen_hdr_compatible),
     E("Shader::KeywordToID", shader_keyword_to_id),
+    E("Shader::EnableKeyword(System.Int32)", shader_enable_kw), E("Shader::DisableKeyword(System.Int32)", shader_disable_kw),
+    E("Material::EnableKeyword(System.Int32)", mat_enable_kw), E("Material::DisableKeyword(System.Int32)", mat_disable_kw),
+    E("Material::IsKeywordEnabled(System.Int32)", mat_is_kw_enabled),
+    E("Rendering.CommandBuffer::EnableShaderKeyword(System.Int32)", cb_enable_kw),
+    E("Rendering.CommandBuffer::DisableShaderKeyword(System.Int32)", cb_disable_kw),
     E("SkinnedMeshRenderer::IsUsingComputeSkinPoseBuffer", ret_false_p),
     E("SkinnedMeshRenderer::LoadSkinningMatricesIntoComputeBuffer", nop_pp),
     E("SnakeAnimator::AddJoint_Injected", nop_pp), E("SnakeAnimator::BeginChain_Injected", nop_pp),
@@ -687,7 +752,14 @@ void moon_register_icalls(void (WINAPI *add)(const char *, void *)) {
 
 // Wrap engine icalls whose behaviour Moon's API extends. Returns the replacement (Windows
 // convention) or NULL to register the engine's own function as usual.
+static WINAPI void frame_timings_capture(void) {}
+static WINAPI uint32_t frame_timings_latest(uint32_t n, void *timings) { (void)n; (void)timings; return 0; }
 void *moon_wrap_icall(const char *name, void *mac_fn) {
+    // FrameTimingManager has no Metal backend in 2018.4 (CaptureFrameTimings does nothing there,
+    // GetLatestTimings returns 0) and with -nographics the stock calls dereference a null device
+    // object. Moon's NanoProfiler calls both every frame, so report "no timings".
+    if (!strcmp(name, "UnityEngine.FrameTimingManager::CaptureFrameTimings")) return (void *)frame_timings_capture;
+    if (!strcmp(name, "UnityEngine.FrameTimingManager::GetLatestTimings")) return (void *)frame_timings_latest;
     if (!strcmp(name, "UnityEngine.Renderer::set_enabled")) { real_ren_set_enabled = mac_fn; return (void *)ov_ren_set_enabled; }
     if (!strcmp(name, "UnityEngine.Renderer::get_enabled")) { real_ren_get_enabled = mac_fn; return (void *)ov_ren_get_enabled; }
     return NULL;

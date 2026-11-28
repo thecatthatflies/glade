@@ -409,6 +409,32 @@ void seh_unwind(CONTEXT64 *caller, uint64_t end_frame, uint64_t target_ip, EXCRE
 }
 
 // ---- table queries ------------------------------------------------------------------------
+// IL2CPP builds a managed exception's StackTrace from this (it maps each address back to a
+// method). Walk the DLL's frames with the .pdata unwinder, starting at our caller; stop at the
+// first frame outside the DLL (the Mac player calling into scripts).
+void s_RtlCaptureContext(CONTEXT64 *ctx) __attribute__((ms_abi));
+__attribute__((noinline)) WINAPI uint16_t s_RtlCaptureStackBackTrace(DWORD skip, DWORD count, void **frames, DWORD *hash) {
+    CONTEXT64 c;
+    s_RtlCaptureContext(&c);                                     // callee-saved registers as our caller left them
+    uint64_t *fp = (uint64_t *)__builtin_frame_address(0);       // built with frame pointers
+    c.Rip = fp[1];
+    c.Rsp = (uint64_t)(fp + 2);
+    c.Rbp = fp[0];
+    uint32_t h = 0;
+    uint16_t n = 0;
+    for (int depth = 0; depth < 256 && n < count; depth++) {
+        uint64_t base;
+        RTFUNC *fe = lookup(c.Rip, &base);
+        if (!base) break;
+        if (depth >= (int)skip) { frames[n++] = (void *)c.Rip; h = h * 31 + (uint32_t)c.Rip; }
+        if (!fe) { c.Rip = *(uint64_t *)c.Rsp; c.Rsp += 8; }    // leaf
+        else { void *hd; uint64_t est; virtual_unwind(0, base, c.Rip, fe, &c, &hd, &est); }
+        if (!c.Rip) break;
+    }
+    if (hash) *hash = h;
+    return n;
+}
+
 WINAPI void *s_RtlLookupFunctionEntry(uint64_t pc, uint64_t *image_base, void *history) {
     (void)history;
     uint64_t b;
