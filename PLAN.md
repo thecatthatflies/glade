@@ -492,3 +492,11 @@ from the first real play session:
   function instead of passing for a tail call.
 - `call_native` now finds its own frame through its shadow record on the way back, so an
   exception caught by original code between two lifted calls can't leave it reading a dead frame.
+
+### 2026-11-28: 8,851 functions recompiled, in the running game
+with the two fixes above plus a third (original code that finishes with a tail jump into a
+patched function enters it at exactly the outstanding call's slot; that used to be taken for an
+unwind and wiped live frames), a random 10,000-function sample lifts 9,573 functions and patches
+8,851 of them over the originals. the game plays through the intro, menus and into the prologue
+for 150 s without a crash: 17.4 million entries into lifted code, ~120 fps, the same exception
+log as without it. next: all of GameAssembly at once (143k functions), then the switch to arm64.
