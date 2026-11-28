@@ -581,3 +581,20 @@ the first windowed run on all-lifted code froze in two ways, neither in the lift
 with that, all 129,168 patchable functions run lifted in a 1280x720 window: 2,400 frames at
 110-120 fps through the title screen, 14 million entries into lifted code, side stack flat.
 next: a long run through the menus into gameplay, then stage 3 (arm64).
+
+### 2026-11-28: UnityPlayer.dylib, first look (roadmap step 5, stage 3)
+`tools/recomp/macho.py` reads the image: 19 mb of code, 64,149 functions from
+LC_FUNCTION_STARTS (7,509 named). the lifter takes 95.5% of them after two changes: clang pads
+functions with multi-byte nops (msvc uses int3), and a batch of instructions it lacked (string
+ops, bswap, more sse). `tools/recomp/insn_test.py` checks instructions one at a time against the
+cpu on random state, no game code involved: 147 cases pass.
+what's different from GameAssembly, to do next:
+- aslr: dyld slides the image, so every absolute address in the lifted code (rip-relative
+  operands, return addresses, call targets) becomes slide + address, and the runtime keeps one
+  table per image.
+- clang's jump tables (`lea base, [rip + table]; movsxd r, [base + 4*i]; add r, base; jmp r`).
+- thread-locals through gs (macos keeps pthread slots there).
+- patching: __TEXT of a dyld-loaded image can't be made writable with mprotect; vm_protect with
+  VM_PROT_COPY gives the process its own copy of the page.
+- c++ exceptions unwind with libunwind (compact unwind / dwarf), which doesn't know call_native's
+  return address; unity is mostly built without exceptions, to be checked.
