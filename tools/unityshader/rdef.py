@@ -12,6 +12,8 @@ Layout follows D3D11 reflection (what HLSLcc's reflect.cpp reads):
 """
 import struct
 
+from subprogram import ConstantBuffer, Var
+
 # D3D_SHADER_INPUT_TYPE
 SIT_CBUFFER, SIT_TEXTURE, SIT_SAMPLER, SIT_STRUCTURED = 0, 2, 3, 5
 RETURN_MIXED, SRV_DIM_BUFFER = 6, 1
@@ -24,6 +26,7 @@ SIF_TEXTURE_COMPONENTS = 0xC
 SVC_SCALAR, SVC_VECTOR, SVC_MATRIX_COLUMNS = 0, 1, 3
 SVT_TYPE = {0: 3, 1: 2, 2: 1, 3: 3, 5: 19}  # Unity param type -> float/int/bool/float/uint
 SVF_USED = 0x2
+CT_RESOURCE_BIND_INFO = 3
 
 
 def _var_size(v):
@@ -33,8 +36,13 @@ def _var_size(v):
     return 16 * regs * (n - 1) + elem
 
 
-def build_rdef(sub, shader_version):
-    """shader_version: the SHDR/SHEX version token (program type and model)."""
+def build_rdef(sub, shader_version, extra_bindings=(), bind_info=()):
+    """shader_version: the SHDR/SHEX version token (program type and model).
+    extra_bindings: more resource bindings as (name, type, return, dim, samples, bind, count,
+    flags) tuples, for what Unity's parameter tables don't describe (compute shaders' UAVs).
+    bind_info: (name, stride) of structured buffers; each gets the D3D_CT_RESOURCE_BIND_INFO
+    constant buffer reflection describes its element with ("$Element", a uint array), which
+    HLSLcc needs to declare the buffer."""
     textures = [r for r in sub.resources if r.kind == "texture"]
     cbs = {cb.name: cb for cb in sub.cbuffers}
     cb_res = [r for r in sub.resources if r.kind == "cbuffer"]
@@ -57,11 +65,18 @@ def build_rdef(sub, shader_version):
     for r in sub.resources:
         if r.kind == "buffer":   # StructuredBuffer SRV; stride comes from the dcl in SHDR
             bindings.append((r.name, SIT_STRUCTURED, RETURN_MIXED, SRV_DIM_BUFFER, 0, r.bind_point, 1, 0))
+    bindings += list(extra_bindings)
     for r in cb_res:
         bindings.append((r.name, SIT_CBUFFER, 0, 0, 0, r.bind_point, 1, 0))
 
     # Only buffers that have a binding are visible to the shader; keep RDEF order = binding order.
     cb_list = [cbs[r.name] for r in cb_res if r.name in cbs]
+    cb_types = [0] * len(cb_list)
+    for name, stride in bind_info:
+        el = Var("$Element", 5, 1, 1, False, stride // 4, 0)
+        el.size = stride
+        cb_list.append(ConstantBuffer(name, stride, [el]))
+        cb_types.append(CT_RESOURCE_BIND_INFO)
 
     strings = bytearray()
     string_at = {}
@@ -100,12 +115,12 @@ def build_rdef(sub, shader_version):
     for name, typ, ret, dim, samples, bind, count, flags in bindings:
         out += struct.pack("<8I", sref(name), typ, ret, dim, samples, bind, count, flags)
     vi = 0
-    for cb in cb_list:
-        out += struct.pack("<6I", sref(cb.name), len(cb.vars), var_off + VAR * vi, cb.size, 0, 0)
+    for cb, cb_type in zip(cb_list, cb_types):
+        out += struct.pack("<6I", sref(cb.name), len(cb.vars), var_off + VAR * vi, cb.size, 0, cb_type)
         vi += len(cb.vars)
     for cb in cb_list:
         for v in cb.vars:
-            out += struct.pack("<6I", sref(v.name), v.offset, _var_size(v), SVF_USED,
+            out += struct.pack("<6I", sref(v.name), v.offset, getattr(v, "size", None) or _var_size(v), SVF_USED,
                                type_off + type_at[type_key(v)], 0)
             if sm5:
                 out += struct.pack("<4I", 0xFFFFFFFF, 0, 0xFFFFFFFF, 0)
