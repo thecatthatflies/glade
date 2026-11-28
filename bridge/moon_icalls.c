@@ -1688,10 +1688,12 @@ static WINAPI int tr_pass_name_init(void *name) {   // GLADE_TRACE_PASSNAMES: sh
     fprintf(stderr, "[moon] ShaderPassName '%s' = %d\n", a, id);
     return id;
 }
-// Screen.resolutions: the Mac player lists only the desktop's current mode, and a Mac display's
-// aspect ratio (a MacBook's is about 1.54:1) is rarely one the game's options menu allows (16:9,
-// 16:10, 5:4, 4:3, 21:9), so the menu offered almost nothing. Add the standard sizes of those
-// ratios that fit on the display; in fullscreen the player renders them scaled up.
+// Screen.resolutions: the Mac player lists only the desktop's current mode, in points (1800x1169
+// on a MacBook set to "more space"), and the game's options menu keeps only sizes it can label 16:9,
+// 16:10, 5:4, 4:3 or 21:9. List instead every mode the display offers, in points and in pixels, up
+// to the panel's native pixel size (3024x1964 on a 14" MacBook Pro), plus the standard sizes of
+// those ratios that fit under it. In fullscreen the player renders at the chosen size and scales.
+int glade_display_sizes(int (*sizes)[2], int max, int *native_w, int *native_h);   // display.m
 static void *(*real_get_resolutions)(void);
 static WINAPI void *ov_get_resolutions(void) {
     uint8_t *arr = real_get_resolutions();
@@ -1701,7 +1703,7 @@ static WINAPI void *ov_get_resolutions(void) {
     DLL(array_new, uint8_t *(WINAPI *)(void *, uintptr_t), "il2cpp_array_new");
     static const int std_sizes[][2] = {
         {3840, 2160}, {2560, 1440}, {1920, 1080}, {1600, 900}, {1366, 768}, {1280, 720},     // 16:9
-        {2560, 1600}, {1920, 1200}, {1680, 1050}, {1440, 900}, {1280, 800},                  // 16:10
+        {2880, 1800}, {2560, 1600}, {1920, 1200}, {1680, 1050}, {1440, 900}, {1280, 800},    // 16:10
         {1280, 1024},                                                                         // 5:4
         {1600, 1200}, {1400, 1050}, {1024, 768},                                              // 4:3
     };
@@ -1711,17 +1713,18 @@ static WINAPI void *ov_get_resolutions(void) {
         int32_t *r = (int32_t *)(arr + 32 + 12 * i);
         if (r[0] * r[1] > maxw * maxh) { maxw = r[0]; maxh = r[1]; hz = r[2]; }
     }
-    int32_t out[64][3];
+    int modes[96][2], native_w = 0, native_h = 0;
+    int nmodes = glade_display_sizes(modes, 96, &native_w, &native_h);
+    if (native_w * native_h > maxw * maxh) { maxw = native_w; maxh = native_h; }
+    enum { MAX = 128 };
+    int32_t out[MAX][3];
     size_t m = 0;
-    for (size_t k = 0; k < sizeof std_sizes / sizeof *std_sizes && m < 48; k++)
-        if (std_sizes[k][0] <= maxw && std_sizes[k][1] <= maxh) {
-            out[m][0] = std_sizes[k][0]; out[m][1] = std_sizes[k][1]; out[m][2] = hz; m++;
-        }
-    for (size_t i = 0; i < n && m < 64; i++) {
-        int32_t *r = (int32_t *)(arr + 32 + 12 * i), dup = 0;
-        for (size_t j = 0; j < m; j++) dup |= out[j][0] == r[0] && out[j][1] == r[1];
-        if (!dup) { memcpy(out[m], r, 12); m++; }
-    }
+#define ADD(w, h) do { int dup_ = 0; for (size_t j_ = 0; j_ < m; j_++) dup_ |= out[j_][0] == (w) && out[j_][1] == (h); \
+                       if (!dup_ && m < MAX && (w) >= 1024 && (w) <= maxw && (h) <= maxh) { out[m][0] = (w); out[m][1] = (h); out[m][2] = hz; m++; } } while (0)
+    for (size_t i = 0; i < n; i++) { int32_t *r = (int32_t *)(arr + 32 + 12 * i); ADD(r[0], r[1]); }
+    for (int i = 0; i < nmodes; i++) ADD(modes[i][0], modes[i][1]);
+    for (size_t k = 0; k < sizeof std_sizes / sizeof *std_sizes; k++) ADD(std_sizes[k][0], std_sizes[k][1]);
+#undef ADD
     uint8_t *res = array_new(elem_class(get_class(arr)), m);
     if (!res) return arr;
     for (size_t i = 0; i < m; i++)                  // smallest first, as Unity lists them
