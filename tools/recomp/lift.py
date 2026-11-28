@@ -295,11 +295,10 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
             if mn != "jmp" or not o:
                 raise Unsupported("indirect conditional jump")
             if o[0].kind == "reg" and va in SWITCHES:
-                # A switch: every table entry is a label here; anything else continues in the
-                # original code, which is still correct (same frame, same registers).
+                # A switch: every table entry is a label here. The bounds check before the table
+                # keeps the index in range, so any other target is unreachable.
                 cases = " ".join(f"case 0x{x:x}ull: goto L_{x:x};" for x in sorted(set(SWITCHES[va])))
-                return (f"switch ({read(o[0], 8)}) {{ {cases} default: {{ uint64_t t_ = {read(o[0], 8)}; "
-                        f"r4_ -= 8; ST64(r4_, 0); {SPILL} rt_call(c, t_); {RELOAD} goto out; }} }}")
+                return f"switch ({read(o[0], 8)}) {{ {cases} default: __builtin_trap(); }}"
             # Through memory or a register: a tail call (import thunk, vtable, a cached target).
             # The callee returns for us.
             return f"{{ uint64_t t_ = {read(o[0], 8)}; {SPILL} rt_call(c, t_); {RELOAD} goto out; }}"
