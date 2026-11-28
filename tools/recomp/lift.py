@@ -292,9 +292,16 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
     if mn == "jmp" or (mn.startswith("j") and mn[1:] in CONDS):
         t = re.match(r"0x([0-9a-f]+)", ops.strip())
         if not t:
-            if mn != "jmp" or not o or o[0].kind != "mem":
-                raise Unsupported("indirect jump")   # through a register: a switch, needs its table
-            # Through memory: a tail call (import thunk, vtable). The callee returns for us.
+            if mn != "jmp" or not o:
+                raise Unsupported("indirect conditional jump")
+            if o[0].kind == "reg" and va in SWITCHES:
+                # A switch: every table entry is a label here; anything else continues in the
+                # original code, which is still correct (same frame, same registers).
+                cases = " ".join(f"case 0x{x:x}ull: goto L_{x:x};" for x in sorted(set(SWITCHES[va])))
+                return (f"switch ({read(o[0], 8)}) {{ {cases} default: {{ uint64_t t_ = {read(o[0], 8)}; "
+                        f"r4_ -= 8; ST64(r4_, 0); {SPILL} rt_call(c, t_); {RELOAD} goto out; }} }}")
+            # Through memory or a register: a tail call (import thunk, vtable, a cached target).
+            # The callee returns for us.
             return f"{{ uint64_t t_ = {read(o[0], 8)}; {SPILL} rt_call(c, t_); {RELOAD} goto out; }}"
         target = int(t.group(1), 16)
         if target not in labels:                 # a tail call to another function
@@ -561,7 +568,44 @@ def disassemble_all(dll, pe, sections=(".text", "il2cpp")):
                     yield int(m.group(1), 16), m.group(2), ops
 
 
-def lift_function(dll, start, end, insns=None):
+SWITCHES = {}       # va of a `jmp reg` -> the targets of its jump table (set per function)
+TABLE_LOAD = re.compile(r"^(e\w+|r\w+d), dword ptr \[(\w+) \+ 4\*(\w+) \+ (0x[0-9a-f]+)\]$")
+
+
+def find_switches(insns, pe, start, end):
+    """MSVC's switch: cmp idx, N; ja default; lea base, [__ImageBase]; mov r32, [base + 4*idx +
+    table rva]; add r, base; jmp r. Returns {jmp va: [targets]}."""
+    out = {}
+    if pe is None:
+        return out
+    for k, (va, mn, ops) in enumerate(insns):
+        if mn != "jmp" or ops not in REGS:
+            continue
+        load = bound = None
+        for j in range(k - 1, max(-1, k - 12), -1):
+            pmn, pops = insns[j][1], insns[j][2]
+            m = TABLE_LOAD.match(pops) if pmn == "mov" else None
+            if m and load is None:
+                load = m
+                idx = m.group(3)
+            elif load is not None and pmn == "cmp":
+                a, _, b = pops.partition(", ")
+                if a in REGS and REGS[a][0] == REGS[idx][0] and re.fullmatch(r"0x[0-9a-f]+|\d+", b):
+                    bound = int(b, 0)
+                    break
+        if load is None or bound is None or bound > 4096:
+            continue
+        table = pe.rva_to_off(int(load.group(4), 16))
+        if table is None:
+            continue
+        import struct
+        targets = [pe.base + struct.unpack_from("<I", pe.d, table + 4 * i)[0] for i in range(bound + 1)]
+        if all(start <= x < end for x in targets):
+            out[va] = targets
+    return out
+
+
+def lift_function(dll, start, end, insns=None, pe=None):
     if insns is None:
         insns = disassemble(dll, start, end)
     insns = list(insns)
@@ -570,7 +614,11 @@ def lift_function(dll, start, end, insns=None):
     if not insns:
         raise Unsupported("empty")
     labels = {va for va, _, _ in insns}
-    targets = set()
+    SWITCHES.clear()
+    SWITCHES.update(find_switches(insns, pe, start, end))
+    targets = {x for ts in SWITCHES.values() for x in ts}
+    if not targets <= labels:
+        raise Unsupported("switch target between instructions")
     for va, mn, ops in insns:
         if mn.startswith("j"):
             t = re.match(r"0x([0-9a-f]+)", ops)
