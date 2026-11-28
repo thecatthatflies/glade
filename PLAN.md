@@ -155,3 +155,13 @@ Moon's culling structs. Moon's render pipeline now renders every frame without a
 exceptions left are Wwise). Frames 1-1200 are black, then from about frame 1500 the image is solid
 white. Suspects: the final post-process/tonemapping getting bad values, or constant-buffer layouts
 of the converted Metal shaders. Moon's renderer culling categories are still empty.
+
+### 2026-11-28: no Metal draw errors
+With `MTL_DEBUG_LAYER=1`, the only draw error was a fragment shader sampling through a sampler
+nobody bound: Unity strips inline sampler names from player data. The converters now name inline
+samplers from their packed state (`sampler_point_clamp_s1`), which HLSLcc emits as `constexpr`
+samplers. All 47,613 shader programs reconverted (2 failures), no draw errors left. The screen is
+still black for about 1,400 frames and then solid white (every pixel 255) after the game logs
+"[Loading Bootstrap] Disabled Bootstrap". Next: look inside a frame (Metal GPU capture or reading
+back render targets) to see whether the white comes from a full-screen overlay or the final
+post-process.
