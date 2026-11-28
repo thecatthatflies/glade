@@ -79,29 +79,19 @@ build/WotW.app/Contents/MacOS/UnityPlayer -batchmode -nographics -logFile -
 
 ## Legal
 
-- This repository contains no game content: no game code, executables, artwork, sound, video or
-  data, and nothing extracted, decompiled or converted from them, in the files or in the git
-  history. Everything made from your copy (converted data, Metal shaders, the app) is generated on
-  your Mac into `build/`, which git ignores.
-- Bring your own legally obtained copy of the PC game. What you build is for you alone: never
-  share or upload it.
-- No copy protection is circumvented. The tools read your installed files as they are; they don't
-  decrypt, crack or patch any protection or license check. The Xbox services the Windows version
-  uses (sign-in, achievements, cloud saves) are simply reported as unavailable.
-- Unity's macOS player is Unity's software: you download it from Unity yourself, and this project
-  never redistributes it.
-- The reverse engineering here is for interoperability: making the game you own run on another
-  operating system.
+- No game content: no game code, executables, artwork, sound, video or data, and nothing
+  extracted, decompiled or converted from them, in the files or the git history.
+- Bring your own legally obtained copy. What you build is for you alone; never share it.
+- Nothing is decrypted, cracked or circumvented: the tools read your files as they are, and the
+  Xbox services (sign-in, achievements, cloud saves) are reported as unavailable.
+- Unity's player comes from Unity, downloaded by you; it is never redistributed here.
+- Reverse engineering for interoperability only.
 - Not affiliated with or endorsed by Moon Studios, Xbox Game Studios or Microsoft. Ori and the
-  Will of the Wisps is a trademark of its owners; no logos or art from the game are used.
+  Will of the Wisps is a trademark of its owners; no game logos or art are used.
 
-## Credits
+## Credits and license
 
-- [HLSLcc](https://github.com/Unity-Technologies/HLSLcc) (MIT): Unity's shader cross-compiler,
-  used to translate the game's Direct3D 11 shaders to Metal.
-- [Il2CppDumper](https://github.com/Perfare/Il2CppDumper) (MIT): used during development to read
-  the game's IL2CPP metadata; not needed to build.
-- Unity 2018.4's macOS player and libil2cpp headers come from Unity's own installers, which
-  each user downloads; none of it is in this repository.
-
-License: GPL-3.0 (see [LICENSE](LICENSE)).
+Shaders are translated with [HLSLcc](https://github.com/Unity-Technologies/HLSLcc) (MIT);
+[Il2CppDumper](https://github.com/Perfare/Il2CppDumper) (MIT) was used during development to read
+the game's metadata. Unity's player and headers come from Unity's own installers. Licensed under
+GPL-3.0 ([LICENSE](LICENSE)).
