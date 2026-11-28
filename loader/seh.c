@@ -243,9 +243,14 @@ static int unwind_native(CONTEXT64 *c) {
 // address in such a frame is the thunk's. A recompiled-code runtime sets this to map it back to
 // the original return address (0: not one of its frames); the frame layout is the original's.
 __attribute__((visibility("default"))) uint64_t (*glade_seh_return_fixup)(uint64_t rip, uint64_t rsp);
+static int getenv_flag_trace(void);
 static void fix_return(CONTEXT64 *c) {
     uint64_t r;
-    if (glade_seh_return_fixup && (r = glade_seh_return_fixup(c->Rip, c->Rsp))) c->Rip = r;
+    if (glade_seh_return_fixup && (r = glade_seh_return_fixup(c->Rip, c->Rsp))) {
+        if (getenv_flag_trace()) fprintf(stderr, "[exc]   (return address %#llx in a call out of recompiled code: %#llx)\n",
+                                         (unsigned long long)c->Rip, (unsigned long long)r);
+        c->Rip = r;
+    }
 }
 
 // Unwind the frame described by d->ContextRecord into *out, filling the dispatcher context.
@@ -342,8 +347,10 @@ static void dispatch(EXCREC *rec, CONTEXT64 *orig) {
     d.ContextRecord = &ctx;
     for (int depth = 0; depth < 4096; depth++) {
         if (unwind_frame(UNW_EHANDLER, &d, &next) < 0) break;
-        if (getenv_flag_trace() && d.ImageBase)
-            fprintf(stderr, "[exc]   frame %d: dll+%#llx%s\n", depth, (unsigned long long)(d.ControlPc - d.ImageBase),
+        if (getenv_flag_trace())
+            fprintf(stderr, "[exc]   frame %d: pc %#llx (dll+%#llx) rsp %#llx -> next pc %#llx rsp %#llx%s\n", depth,
+                    (unsigned long long)d.ControlPc, (unsigned long long)(d.ImageBase ? d.ControlPc - d.ImageBase : 0),
+                    (unsigned long long)ctx.Rsp, (unsigned long long)next.Rip, (unsigned long long)next.Rsp,
                     d.LanguageHandler ? " (has a handler)" : "");
         if (d.LanguageHandler) {
             int r = seh_call_handler(d.LanguageHandler, rec, d.EstablisherFrame, &ctx, &d, orig);

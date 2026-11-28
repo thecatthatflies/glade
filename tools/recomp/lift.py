@@ -670,6 +670,15 @@ def lift_function(dll, start, end, insns=None, pe=None):
             ranges.append((ps, pend))
             insns += disassemble(dll, ps, pend)
         insns.sort()
+    # Where each instruction ends (the return address of a call): the next instruction in the same
+    # piece, else the piece's end. Taken before the trailing int3 padding is dropped: a function
+    # ending in a call that never returns has its return address on the int3 after it, and the
+    # unwinder must find that address inside the function.
+    ends = {}
+    for a0, a1 in ranges:
+        vas = [x[0] for x in insns if a0 <= x[0] < a1]
+        for v, nv in zip(vas, vas[1:] + [a1]):
+            ends[v] = nv
     while insns and insns[-1][1] == "int3":
         insns.pop()
     if not insns:
@@ -697,7 +706,7 @@ def lift_function(dll, start, end, insns=None, pe=None):
     body = []
     locked = False
     for k, (va, mn, ops) in enumerate(insns):
-        next_va = insns[k + 1][0] if k + 1 < len(insns) else end
+        next_va = ends.get(va, insns[k + 1][0] if k + 1 < len(insns) else end)
         if mn == "lock":                     # objdump prints the prefix as its own line
             if va in targets:
                 body.append(f"  L_{va:x}: ;")
