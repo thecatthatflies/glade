@@ -283,3 +283,16 @@ cutscene, which plays with water reflections. A crash on entering the prologue c
 no-cull pairing outliving its frame; fixed. Open: the dark band (now a slab across the water),
 probably one of Moon's culling categories (water, darkening) that are not emulated yet;
 frame rate drops to 35-65 fps in the prologue under Rosetta; saves not tried yet.
+
+### 2026-11-28: the dark band is water without its reflection
+Bisecting layers with `WISPS_SKIP_LAYERS` found the band: `Top plane` on layer 4, the river's
+surface (`SeinWater/Top`), which samples `_ReflectionTex`. That texture stays empty because
+Moon's `UberWaterReflectionView` only renders reflections for water groups it finds visible in
+`OnPostCull`, from Moon's per-category culling output, which the culling shim does not produce.
+That output is `CullResults.visibleRendererCategories`: one `RendererCullingCategoryResults`
+per requested category (`rendererCulling.categories`: masks, needsLists, perSlices,
+sliceCounts), each with per-slice arrays of renderer instance ids, delivered through
+`onRendererCategoriesReady`. Emulating it needs each renderer's `m_CullingCategoryMask`, which
+the data converter currently drops. Next: keep the masks (side data keyed by renderer), fill
+the category results from the stock cull's visible renderers, and call the callback. This also
+covers god rays, mesh trails, emissives, lights and masking, which use the same categories.
