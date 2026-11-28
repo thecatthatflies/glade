@@ -154,6 +154,8 @@ static outcome run_forked(const cpu_t *c0, uint64_t va, lifted_fn f) {
     return o;
 }
 
+extern const unsigned char lifted_writes_xmm0[];
+static int check_xmm0;                       // whether the function under test writes xmm0 itself
 static int compare(const outcome *a, const outcome *b, uint64_t va, int trial);
 static int same(const outcome *a, const outcome *b) {
     int saved = dup(1), devnull = open("/dev/null", O_WRONLY);
@@ -178,7 +180,7 @@ static int compare(const outcome *a, const outcome *b, uint64_t va, int trial) {
         }
     }
     for (int i = 0; i < 16; i++)
-        if ((i == 0 || i >= 6) && memcmp(a->cpu.xmm[i], b->cpu.xmm[i], 16)) {
+        if (((i == 0 && check_xmm0) || i >= 6) && memcmp(a->cpu.xmm[i], b->cpu.xmm[i], 16)) {
             uint64_t x[2], y[2]; memcpy(x, a->cpu.xmm[i], 16); memcpy(y, b->cpu.xmm[i], 16);
             MISMATCH(); printf(" xmm%d %llx:%llx/%llx:%llx", i, (unsigned long long)x[1], (unsigned long long)x[0], (unsigned long long)y[1], (unsigned long long)y[0]);
         }
@@ -227,7 +229,7 @@ static int run_all(int trials, uint64_t only) {
     for (unsigned i = 0; i < lifted_count; i++) {
         if (only && lifted_table[i].va != only) continue;
         pid_t pid = fork();
-        if (pid == 0) { alarm(120); _exit(test_function(lifted_table[i].va, lifted_table[i].fn, trials)); }
+        if (pid == 0) { alarm(120); check_xmm0 = lifted_writes_xmm0[i]; _exit(test_function(lifted_table[i].va, lifted_table[i].fn, trials)); }
         int st; waitpid(pid, &st, 0);
         if (WIFEXITED(st) && WEXITSTATUS(st) <= 2) n[WEXITSTATUS(st)]++;
         else { n[3]++; printf("%llx hung or crashed the harness\n", (unsigned long long)lifted_table[i].va); }

@@ -10,6 +10,7 @@ import bisect
 import collections
 import os
 import random
+import re
 import subprocess
 import sys
 
@@ -61,6 +62,10 @@ def main():
                 lifted.append(start)
             except lift.Unsupported as e:
                 why[str(e).split(" ")[0] + (" " + str(e).split(" ")[1] if str(e).startswith("operand") else "")] += 1
+        # xmm0 is a result only if the function itself writes it; otherwise it is whatever a callee
+        # left there, which can be stack garbage (struct padding) that differs between the runs.
+        writes0 = [any(re.match(r"xmm0\b", ops) for _, mn, ops in insns[v]) for v in lifted]
+        f.write("const unsigned char lifted_writes_xmm0[] = {" + ",".join("1" if w else "0" for w in writes0) + ",0};\n")
         f.write("const lifted_entry lifted_table[] = {\n")
         f.write("".join(f"  {{0x{v:x}ull, f_{v:x}}},\n" for v in lifted))
         f.write(f"}};\nconst unsigned lifted_count = {len(lifted)};\n")
