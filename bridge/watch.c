@@ -184,17 +184,17 @@ static void watch_entry(const char *e, char *out, size_t n) {
     follow(*(Il2CppObject **)v, dot + 1, out, n);
 }
 
-// WISPS_INVOKE="<frame>:<Class>:<staticField>[.field...]:<Method>": debugging, call a method that
-// takes no arguments on the object reached, at that frame (e.g. a save).
+// WISPS_INVOKE="<frame>:<Class>:<staticField>[.field...]:<Method>[=<arg>][;...]": debugging, call a
+// method on the object reached, at that frame (e.g. a save, or a settings setter). The optional
+// argument is an int (also bools and enums), a float ("0.5") or a Vector2 ("1920,1080").
 Il2CppObject *il2cpp_runtime_invoke(const MethodInfo *method, void *obj, void **params, Il2CppException **exc);
 const MethodInfo *il2cpp_class_get_method_from_name(Il2CppClass *klass, const char *name, int argsCount);
-static void invoke_tick(int frame) {
-    const char *spec = getenv("WISPS_INVOKE");
-    if (!spec || atoi(spec) != frame) return;
-    char buf[512]; snprintf(buf, sizeof buf, "%s", strchr(spec, ':') ? strchr(spec, ':') + 1 : "");
+static void invoke_one(int frame, char *buf) {
     char *method = strrchr(buf, ':');
     if (!method) return;
     *method++ = 0;
+    char *arg = strchr(method, '=');
+    if (arg) *arg++ = 0;
     char *colon = strchr(buf, ':');
     if (!colon) return;
     *colon = 0;
@@ -210,11 +210,28 @@ static void invoke_tick(int frame) {
         obj = g ? *(Il2CppObject **)((uint8_t *)obj + il2cpp_field_get_offset(g)) : NULL;
     }
     if (!obj) { fprintf(stderr, "[invoke] null object\n"); return; }
-    const MethodInfo *m = il2cpp_class_get_method_from_name(il2cpp_object_get_class(obj), method, 0);
+    const MethodInfo *m = il2cpp_class_get_method_from_name(il2cpp_object_get_class(obj), method, arg ? 1 : 0);
     if (!m) { fprintf(stderr, "[invoke] no method %s on %s\n", method, il2cpp_class_get_name(il2cpp_object_get_class(obj))); return; }
+    union { int32_t i; float f; float v2[2]; } value = {0};
+    void *params[1] = {&value};
+    if (arg && strchr(arg, ',')) sscanf(arg, "%f,%f", &value.v2[0], &value.v2[1]);
+    else if (arg && strchr(arg, '.')) value.f = strtof(arg, NULL);
+    else if (arg) value.i = atoi(arg);
     Il2CppException *exc = NULL;
-    il2cpp_runtime_invoke(m, obj, NULL, &exc);
-    fprintf(stderr, "[invoke] frame %d: %s.%s()%s\n", frame, il2cpp_class_get_name(il2cpp_object_get_class(obj)), method, exc ? " threw" : "");
+    il2cpp_runtime_invoke(m, obj, arg ? params : NULL, &exc);
+    fprintf(stderr, "[invoke] frame %d: %s.%s(%s)%s\n", frame, il2cpp_class_get_name(il2cpp_object_get_class(obj)), method, arg ? arg : "", exc ? " threw" : "");
+}
+
+static void invoke_tick(int frame) {
+    const char *spec = getenv("WISPS_INVOKE");
+    if (!spec) return;
+    char all[2048]; snprintf(all, sizeof all, "%s", spec);
+    char *save = NULL;
+    for (char *one = strtok_r(all, ";", &save); one; one = strtok_r(NULL, ";", &save)) {
+        if (atoi(one) != frame || !strchr(one, ':')) continue;
+        char buf[512]; snprintf(buf, sizeof buf, "%s", strchr(one, ':') + 1);
+        invoke_one(frame, buf);
+    }
 }
 
 void wisps_watch_tick(int frame) {
