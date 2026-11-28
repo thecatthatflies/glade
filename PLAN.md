@@ -342,3 +342,17 @@ Support; the save slot screen lists it ("Inkwater Marsh - 0%, 00:01:17, Normal")
 Audio is still silent: Wwise enumerates the WASAPI device but never creates its output (no sink
 creation runs at all; its Init returns success and the game asks for the default shareset).
 Next: find why Wwise's output manager never instantiates the system sink, then real sound.
+
+### 2026-11-28: sound
+Wwise plays through CoreAudio. The cause of the silence: the game's main output used `Init.bnk`'s
+default audio device, which is built on Windows Sonic (`MSSpatial.dll`, no macOS version), so
+Wwise silently created no output (its release build has no error messages). The output now uses
+the bank's system-sink device (0xE611314A), which Wwise drives through WASAPI; `loader/wasapi.c`
+implements the endpoint on a CoreAudio output unit (48 kHz float stereo, event-driven, 10 ms
+periods). Rendered peaks sit around 0.03-0.1 on the title screen and in the prologue; with sound
+running the prologue goes on to the HUD and the first creature. `WISPS_MUTE` keeps automated runs
+quiet.
+
+Roadmap status: 1 graphics, 2 audio, 3 input (keyboard) and saves work in the intro, title
+screen, menus and prologue. Open: controllers (XInput) untested, step 4 installer/DMG, step 5
+static arm64 recompilation, step 6 extras.
