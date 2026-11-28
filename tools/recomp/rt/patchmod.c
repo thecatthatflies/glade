@@ -14,6 +14,19 @@ extern const unsigned patch_count;
 lifted_fn rt_lookup(uint64_t va);
 static void (*say)(const char *, ...);
 
+// GLADE_RT_CHECK: debugging, every patched function enters through check_entry, which runs the
+// lifted function and reports when it returns with the stack pointer anywhere but just past the
+// return address (the function is found by the original return address... so: by a table of
+// one, the first patched function; use it with PATCH_RANGE of one function).
+static lifted_fn checked;
+static void check_entry(cpu_t *c) {
+    uint64_t rsp0 = c->gpr[RSP], ra = LD64(rsp0);
+    checked(c);
+    if (c->gpr[RSP] != rsp0 + 8)
+        say("lifted function returned with rsp %+lld (return address %#llx)", (long long)(c->gpr[RSP] - rsp0 - 8),
+            (unsigned long long)ra);
+}
+
 int glade_mod_init(const glade_mod_api *api) {
     say = api->log;
     // Let the loader's exception unwinder see through calls from lifted into original code.
@@ -26,11 +39,12 @@ int glade_mod_init(const glade_mod_api *api) {
     const char *range = getenv("PATCH_RANGE"), *skip = getenv("PATCH_SKIP");
     if (range) { lo = (unsigned)atoi(range); if (strchr(range, ':')) hi = (unsigned)atoi(strchr(range, ':') + 1); }
     if (hi > patch_count) hi = patch_count;
+    if (lo < hi) checked = rt_lookup(patch_list[lo]);
     for (unsigned i = lo; i < hi; i++) {
         int skipped = 0;
         for (const char *q = skip; q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL)
             if ((unsigned)atoi(q) == i) { skipped = 1; break; }
-        if (!skipped && rt_patch(patch_list[i], rt_lookup(patch_list[i])) == 0) n++;
+        if (!skipped && rt_patch(patch_list[i], getenv("GLADE_RT_CHECK") ? check_entry : rt_lookup(patch_list[i])) == 0) n++;
     }
     say("%u of %u functions now run lifted code (%u lifted in all)", n, patch_count, lifted_count);
     return 0;

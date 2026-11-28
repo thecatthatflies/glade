@@ -65,6 +65,7 @@ def main():
     ap.add_argument("--seconds", type=int, default=150)
     ap.add_argument("--va", nargs="*", default=[], help="also lift and patch the functions containing these addresses")
     ap.add_argument("--build-only", action="store_true", help="build the mod, don't play")
+    ap.add_argument("--only-va", action="store_true", help="lift only the --va functions")
     a = ap.parse_args()
     pe = fo.PE(a.dll)
     bounds = {pe.base + s: pe.base + e for s, e in pe.funcs}
@@ -72,6 +73,8 @@ def main():
         want = list(bounds)
         random.Random(a.seed).shuffle(want)
         want = set(want[:a.sample])
+    elif a.only_va:
+        want = set()
     else:
         res = open(os.path.join(ROOT, "build/recomp/difftest/results.txt")).read()
         want = {int(m.group(1), 16) for m in re.finditer(r"^([0-9a-f]+) pass (\d+) skip \d+ fail 0$", res, re.M)
