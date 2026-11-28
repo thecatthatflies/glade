@@ -7,12 +7,14 @@ Windows UnityPlayer.dll transfer functions (tools/windis.py) compared with the M
 Values that only Moon's engine uses (m_MoonFlags, m_Hidden, ...) are recorded in STATS so the
 runtime shims for Moon's extra scripting API (bridge/moon_icalls.c) can be sized; the data
 itself is dropped, except m_Hidden which is folded into m_Enabled (a hidden renderer draws
-nothing either way).
+nothing either way), and a renderer's m_CullingCategoryMask and m_OffsetZ, which are kept in its
+unused dynamic lightmap scale/offset (see renderer()).
 """
 import struct
 from collections import Counter
 
 STATS = Counter()
+STASH_MARKER = 1234.5      # in m_LightmapTilingOffsetDynamic.w: the x/y fields carry Moon data
 
 
 def _string_end(b, p):
@@ -45,7 +47,14 @@ def renderer(b):
     if cull:
         STATS[f"Renderer.m_CullingCategoryMask={cull:#x}"] += 1
     flags = bytes(f[:4] + f[5:8]) + b"\0"
-    return b[:12] + flags + b[24:32] + b[36:]
+    out = bytearray(b[:12] + flags + b[24:32] + b[36:])
+    # Stock has no room for m_CullingCategoryMask and m_OffsetZ, and Moon's runtime needs both
+    # (culling categories, slice depth). Wisps uses no Unity realtime lightmaps, so they ride in
+    # m_LightmapTilingOffsetDynamic (stock offset 48): x = mask bits, y = offset Z, w = marker.
+    # The bridge reads them back with Renderer.GetLightmapST(Dynamic) (moon_icalls.c).
+    if cull or off_z:
+        struct.pack_into("<Ifff", out, 48, cull, off_z, 0.0, STASH_MARKER)
+    return bytes(out)
 
 
 def camera(b):
