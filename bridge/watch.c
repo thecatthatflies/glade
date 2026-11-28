@@ -4,9 +4,10 @@
 //   entry:  Class:staticField[.field...]   a static field, then fields of the objects it points to
 //           @Class.field[.field...]        fields of the first live object of a UnityEngine.Object
 //           @Ns.Class:field[.field...]     the same for a class in a namespace
+//           @*Class.field / @*Ns.Class:field   every live object of the type, one line each, by name
 //                                          type (found with Object.FindObjectsOfType)
 //           float:Time::get_deltaTime      a no-argument engine getter returning float
-//   A field may be indexed: Actions[3] (List<T> or array element).
+//   A field may be indexed: Actions[3] (List<T> or array element); $name prints a Unity object's name.
 //   Class may carry a namespace ("Grdk.Wrapper"). Values print by type: bools, integers (enums
 //   too), floats, strings, object pointers with their class name.
 // Called once a frame on the main thread (moon_icalls.c's per-frame hook).
@@ -47,6 +48,19 @@ static Il2CppClass *find_class(const char *qualified) {
     return NULL;
 }
 
+// The UnityEngine.Object name of o, or "?".
+static const char *object_name(Il2CppObject *o, char *out, size_t n) {
+    static void *(*get_name)(void *);
+    if (!get_name) get_name = (void *(*)(void *))bridge_mac_icall("UnityEngine.Object::GetName");
+    const uint8_t *s = get_name && o ? get_name(o) : NULL;
+    if (!s) { snprintf(out, n, "?"); return out; }
+    int len = *(const int32_t *)(s + 16); const uint16_t *c = (const uint16_t *)(s + 20);
+    size_t k = 0;
+    for (int i = 0; i < len && k + 1 < n; i++) out[k++] = c[i] < 128 ? (char)c[i] : '?';
+    out[k] = 0;
+    return out;
+}
+
 // Format the value at p of the given IL2CPP type into out.
 static void format(const Il2CppType *t, const uint8_t *p, char *out, size_t n) {
     switch (il2cpp_type_get_type(t)) {
@@ -84,7 +98,8 @@ static void follow(Il2CppObject *obj, const char *path, char *out, size_t n) {
     (void)save_n;
     for (int i = 0; i < np; i++) {
         if (!obj) { snprintf(out, n, "null before .%s", parts[i]); return; }
-        int index = -1;                       // "field[n]": element n of a List<T> or array field
+        if (!strcmp(parts[i], "$name")) { object_name(obj, out, n); return; }   // the object's Unity name
+        int index = -1;                      // "field[n]": element n of a List<T> or array field
         char *br = strchr(parts[i], '[');
         if (br) { index = atoi(br + 1); *br = 0; }
         Il2CppClass *k = il2cpp_object_get_class(obj);
@@ -118,11 +133,13 @@ static void watch_entry(const char *e, char *out, size_t n) {
         if (get) snprintf(out, n, "%g", get()); else snprintf(out, n, "no icall %s", name);
         return;
     }
-    if (e[0] == '@') {                                     // first live object of a type
+    if (e[0] == '@') {                                     // first (or every) live object of a type
         // "@Class.field..." or, for a namespaced class, "@Ns.Class:field..."
-        char cls[256]; const char *colon = strchr(e + 1, ':');
-        const char *dot = colon ? colon : strchr(e + 1, '.');
-        snprintf(cls, sizeof cls, "%.*s", dot ? (int)(dot - e - 1) : (int)strlen(e + 1), e + 1);
+        bool all = e[1] == '*';
+        const char *c0 = e + 1 + all;
+        char cls[256]; const char *colon = strchr(c0, ':');
+        const char *dot = colon ? colon : strchr(c0, '.');
+        snprintf(cls, sizeof cls, "%.*s", dot ? (int)(dot - c0) : (int)strlen(c0), c0);
         Il2CppClass *k = find_class(cls);
         if (!k) { snprintf(out, n, "no class %s", cls); return; }
         void *(*find)(void *) = (void *(*)(void *))bridge_mac_icall("UnityEngine.Object::FindObjectsOfType");
@@ -131,7 +148,14 @@ static void watch_entry(const char *e, char *out, size_t n) {
         if (!len) { snprintf(out, n, "no live %s", cls); return; }
         Il2CppObject *obj = *(Il2CppObject **)(arr + 32);
         if (!dot) { snprintf(out, n, "%zu live, first %p", len, (void *)obj); return; }
-        follow(obj, dot + 1, out, n);
+        if (!all) { follow(obj, dot + 1, out, n); return; }
+        size_t w = (size_t)snprintf(out, n, "%zu live", len);
+        for (size_t i = 0; i < len && w + 64 < n; i++) {
+            char v[256], nm[96];
+            Il2CppObject *o = *(Il2CppObject **)(arr + 32 + 8 * i);
+            follow(o, dot + 1, v, sizeof v);
+            w += (size_t)snprintf(out + w, n - w, "\n    %s: %s", object_name(o, nm, sizeof nm), v);
+        }
         return;
     }
     const char *colon = strchr(e, ':');
@@ -162,7 +186,7 @@ void wisps_watch_tick(int frame) {
     static char buf[65536]; snprintf(buf, sizeof buf, "%s", spec);
     char *save = NULL;
     for (char *e = strtok_r(buf, ",", &save); e; e = strtok_r(NULL, ",", &save)) {
-        char out[512];
+        static char out[16384];
         watch_entry(e, out, sizeof out);
         fprintf(stderr, "[watch %d] %s = %s\n", frame, e, out);
     }
