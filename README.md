@@ -25,19 +25,14 @@ along the way) and [PLAN.md](PLAN.md) (roadmap and progress log).
 
 ## What works
 
-- Wisps' IL2CPP runtime boots on macOS: the C runtime inside `GameAssembly.dll` starts, all 94
-  game assemblies load, and Windows x64 exceptions (SEH and C++ throws) are raised, caught and
-  unwound, with managed stack traces.
-- The Mac Unity player runs the game's scripts through the bridge, including about 215 engine
-  calls that only exist in Moon's Unity and its rules for serialized generic types.
-- Data conversion: Moon changed the stored layout of several built-in classes (AnimationClip,
-  AvatarMask, Renderer, ParticleSystem and more); every object in the game converts to the stock
-  2018.4 layout.
-- Shaders: about 47,000 Direct3D 11 shader programs translated to Metal with Unity's HLSLcc and
-  added to the data (2 failures, in shaders that need special handling).
+- The game's IL2CPP runtime boots: all 94 game assemblies load, and Windows exceptions are
+  caught and unwound, with stack traces.
+- About 215 engine calls that only exist in Moon's Unity are implemented.
+- Every data object converts to the stock Unity 2018.4 layout.
+- About 47,000 shader programs are translated to Metal (2 failures).
 - The first scene loads with no serialization errors, and the game loop keeps running.
 
-Not working yet: graphics output, audio (Wwise), controllers, saves, the installer.
+Not yet: graphics output, audio (Wwise), controllers, saves, and the planned installer.
 
 ## What you need
 
