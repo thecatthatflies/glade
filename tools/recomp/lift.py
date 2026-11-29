@@ -416,6 +416,19 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
         cf = "r_ & 1" if mn == "rol" else f"(r_ >> {bits - 1}) & 1"
         return (f"{{ uint64_t n_ = (({cnt}) & {63 if bits == 64 else 31}) % {bits}, a_ = {a}; if (n_) {{ uint64_t r_ = ({expr}) & {MASK[d.size]}; "
                 f"{write(d, 'r_')} uint64_t c_ = {cf}; {flags('FK_CF', 'a_', 'c_', 'r_', d.size)} }}{zero_count(d)} }}")
+    if mn in ("stc", "clc", "cmc"):            # CF set/cleared/flipped, the rest kept (OF and AF aren't)
+        c = {"stc": "1", "clc": "0", "cmc": "!f_cf(fk, fa, fb, fr, fsz)"}[mn]
+        return ("{ uint64_t z_ = f_zf(fk, fa, fb, fr, fsz), p_ = f_pf(fk, fa, fb, fr, fsz), s_ = f_sf(fk, fa, fb, fr, fsz), "
+                f"c_ = {c}; fk = FK_RAW; fb = z_ | (p_ << 1) | (c_ << 2) | (s_ << 3); }}")
+    if mn in ("rcl", "rcr"):                   # rotate through the carry, a bit at a time
+        d = o[0]
+        cnt = read(o[1], 1) if len(o) > 1 else "1"
+        bits = d.size * 8
+        step = (f"uint64_t nc_ = (a_ >> {bits - 1}) & 1; a_ = ((a_ << 1) | c_) & {MASK[d.size]}; c_ = nc_;" if mn == "rcl"
+                else f"uint64_t nc_ = a_ & 1; a_ = (a_ >> 1) | (c_ << {bits - 1}); c_ = nc_;")
+        return (f"{{ uint64_t n_ = (({cnt}) & {63 if bits == 64 else 31}) % {bits + 1}, a_ = {read(d)}, c_ = CC_B, o_ = a_; "
+                f"if (n_) {{ for (uint64_t k_ = 0; k_ < n_; k_++) {{ {step} }} {write(d, 'a_')} "
+                f"{flags('FK_CF', 'o_', 'c_', 'a_', d.size)} }}{zero_count(d)} }}")
     if mn == "imul":
         if len(o) == 1:
             raise Unsupported("one-operand imul")

@@ -69,6 +69,7 @@ CASES = [
     "phaddd xmm0, xmm1", "phaddw xmm2, xmm3", "pmaddubsw xmm0, xmm1", "pmaddubsw xmm2, [rdi]",
     "add rax, 1\nrep ret",
     "sahf\nsetz cl\nsetc dl\nsets r8b\nsetp r9b", "mov ah, 0xff\nsahf\nsetz cl\nsetc dl\nsets r8b\nsetp r9b",
+    "cmp rcx, rdx\nrcr r8d\nsetc al", "stc\nrcl ebx, cl\nsetc al", "cmp rdx, rcx\nrcr bl, 3\nsetc al", "stc\nrcr rdx, cl\nsetc al", "cmp rcx, rdx\ncmc\nsetc al\nsetz dl", "clc\nsetc al",
     "cmp rcx, rdx\npushfq\npop rax\nand eax, 0x8d5", "add eax, ecx\npushfq\npop rax\nand eax, 0x8c5",
     "mov eax, 0x8c5\npush rax\npopfq\nsetz cl\nsetc dl\nsets r8b\nsetp r9b",
     "cmp rcx, rdx\nlahf", "add eax, ecx\nlahf", "test r8, r8\nlahf", "sub cl, dl\nlahf\nand eax, 0xc5ff",
