@@ -1140,6 +1140,7 @@ GS = ["tsd"]
 # exception (catch continuations). Such a function keeps a frame record (rt_frame) so the runtime
 # can longjmp back into it (rt_resume).
 RESUME = {}
+CUT_SAVED = []                               # functions whose tail the trailing cut would have dropped
 
 
 def resolve_direct(chunk_files, lifted):
@@ -1350,10 +1351,11 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
         insns.sort()
     # MSVC can put a switch's jump table inside the function's range, after its code: the sweep
     # decoded the table as instructions. Those go, and the code after a table is decoded afresh.
+    msvc_switches = {}
     if pe is not None:
         TABLES.clear()
         FUNC[:] = sorted(ranges)              # (find_switches checks targets against the pieces)
-        find_switches(insns, pe, start, end)
+        msvc_switches = find_switches(insns, pe, start, end)
         for lo, hi in sorted(set(TABLES)):
             for a0, a1 in ranges:
                 if a0 < lo < a1:
@@ -1375,6 +1377,13 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
         cut = insns[term[-1] + 1][0]
         tg = {int(t.group(1), 16) for _, mn, ops in insns if mn.startswith("j") or mn == "call"
               for t in [re.match(r"0x([0-9a-f]+)", ops)] if t}
+        # Also reached without a direct jump: catch continuations (a funclet returns their address),
+        # setjmp continuations, and switch targets.
+        direct = set(tg)
+        tg |= set(RESUME.get(start, ()))
+        tg |= {x for ts in list(msvc_switches.values()) + list(clang_switches.values()) for x in ts}
+        if len(ranges) == 1 and not any(cut <= x < end for x in direct) and any(cut <= x < end for x in tg):
+            CUT_SAVED.append(start)              # (relifts: functions an older lifter cut short)
         if len(ranges) == 1 and not any(cut <= x < end for x in tg):
             insns = insns[:term[-1] + 1]
     while insns and (insns[-1][1] in PADDING or (insns[-1][1], insns[-1][2]) == ("add", "byte ptr [rax], al")):
