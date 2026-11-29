@@ -143,8 +143,11 @@ int a64_call_typed(cpu_t *c, void *fn, const char *types) {
     if (res.size && sysv_memory(&res)) sret = c->gpr[int_regs[gi++]];
     static __thread uint8_t big[16][64];     // copies of large arguments AAPCS64 passes by pointer
     unsigned nbig = 0;
+    unsigned maybe_code = 0;                 // x registers holding a block or a pointer that may be code
     while (*p) {
         ty a;
+        const char *q = skip_quals(p);       // a block ('@?'), a pointer ('^...') or an unknown type ('?')
+        int code_like = (q[0] == '@' && q[1] == '?') || q[0] == '^' || q[0] == '?';
         p = describe(p, &a);
         if (!a.size) continue;
         uint8_t buf[64] = {0};
@@ -184,6 +187,7 @@ int a64_call_typed(cpu_t *c, void *fn, const char *types) {
         } else {
             unsigned nx = (a.size + 7) / 8;
             if (!a.is_float && !a.nfp && xi + nx <= 8) {
+                if (code_like) maybe_code |= 1u << xi;
                 for (unsigned e = 0; e < nx; e++) memcpy(&in.x[xi++], buf + 8 * e, 8);
             } else {                         // on the stack, by natural alignment (Apple)
                 xi = a.is_float || a.nfp ? xi : 8;
@@ -199,7 +203,9 @@ int a64_call_typed(cpu_t *c, void *fn, const char *types) {
     uint8_t rbuf[64] = {0};
     int a64_indirect = res.is_struct && res.size > 16 && !res.nfp;
     if (a64_indirect) in.x[8] = (uint64_t)(uintptr_t)(sret ? (uint8_t *)(uintptr_t)sret : rbuf);
-    a64_wrap_args(&in);                      // callbacks and blocks (completion handlers) as in generic calls
+    // Callbacks and blocks (completion handlers) as in generic calls, but only where the encoding
+    // says one can be: objects and scalars are most arguments, and checking each costs.
+    a64_wrap_args_mask(&in, maybe_code);
     uint64_t prev = a64_guest_sp();
     a64_set_guest_sp(sp);
     a64_call(&in, fn, &out);

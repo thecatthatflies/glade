@@ -33,7 +33,23 @@ static long find(const rt_image *im, uint64_t va) {
     return lo < im->count && im->table[lo].va == va ? (long)lo : -1;
 }
 
+static lifted_fn lookup(uint64_t va);
+
+// Indirect calls look the same targets up over and over (virtual methods, IL2CPP's method
+// pointers): a per-thread direct-mapped cache in front of the tables. Only found functions are
+// cached, as an image registered later may have one where there was none.
+#define CACHE_BITS 12
+static __thread struct { uint64_t va; lifted_fn fn; } cache[1 << CACHE_BITS];
+
 lifted_fn rt_lookup(uint64_t va) {
+    unsigned k = (unsigned)((va ^ (va >> CACHE_BITS) ^ (va >> 2 * CACHE_BITS)) & ((1 << CACHE_BITS) - 1));
+    if (cache[k].va == va && va) return cache[k].fn;
+    lifted_fn f = lookup(va);
+    if (f) cache[k].va = va, cache[k].fn = f;
+    return f;
+}
+
+static lifted_fn lookup(uint64_t va) {
     for (unsigned k = 0; k < nimages; k++) {
         const rt_image *im = &images[k];
         uint64_t v = va - im->slide;

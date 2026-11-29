@@ -22,6 +22,7 @@ typedef struct {
     const char *name;                        // with the leading underscore
     void *fn;                                // the native function (NULL: not found)
     int kind, nfixed, fmt;                   // IMP_*; fixed arguments (va_list: its position); format position
+    int plain;                               // nothing special about it: straight to the generic call
     uint64_t calls;
 } x_import;
 extern x_import *x_imports;
@@ -62,4 +63,5 @@ int a64_enter_typed(lifted_fn f, a64_regs *r, const char *types, uint64_t sp);
 void a64_objc_setup(const x_image *im);     // objc.c
 void a64_intercept(uint64_t addr, void (*fn)(cpu_t *));   // calls to addr go to fn (thunk.c)
 int a64_unwind_import(cpu_t *c, const char *name);
+void a64_wrap_args_mask(a64_regs *in, unsigned mask);   // the same, for the x registers in mask
 void a64_wrap_args(a64_regs *in);           // x86 code pointers and blocks among the arguments, made callable (thunk.c)       // the unw_* imports, for x86 frames (unwind.c)

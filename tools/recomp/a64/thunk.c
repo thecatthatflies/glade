@@ -53,6 +53,18 @@ void a64_classify(x_import *im) {
     const char *n = im->name + 1;
     if (strstr(n, "printf") || strstr(n, "scanf")) { im->kind = IMP_VALIST; im->fmt = 0; return; }   // unknown one: reports itself
     im->kind = IMP_GENERIC;
+    // The imports call_import (and what it calls) treats specially, by name: any other generic
+    // one is called directly, without those name compares on every call.
+    static const char *const special[] = {
+        "____chkstk_darwin", "_NSLog", "_CFStringCreateWithFormat", "_CFStringAppendFormat", "_setjmp", "__setjmp",
+        "_longjmp", "__longjmp", "_sigaction", "_pthread_create", "_thread_get_state", "_mprotect", "_mmap",
+    };
+    static const char *const special_prefix[] = {"_unw_", "_objc_msgSend", "__dyld_", "_dl", "_CMTime", "_CGRectGetMid", "_CGDisplay"};
+    for (size_t i = 0; i < sizeof special / sizeof *special; i++)
+        if (!strcmp(im->name, special[i])) return;
+    for (size_t i = 0; i < sizeof special_prefix / sizeof *special_prefix; i++)
+        if (!strncmp(im->name, special_prefix[i], strlen(special_prefix[i]))) return;
+    im->plain = 1;
 }
 
 static void unsupported(const x_import *im, const char *why) {
@@ -86,7 +98,11 @@ static int readable_block(uint64_t v) {
     // Guest stacks live on their threads' native stacks: anywhere on this thread's stack.
     uint64_t top = (uint64_t)(uintptr_t)pthread_get_stackaddr_np(pthread_self()), size = pthread_get_stacksize_np(pthread_self());
     if (v < top && v + 32 <= top && v >= top - size) return 1;
-    return malloc_size((const void *)(uintptr_t)v) >= 32;
+    // The heap: the default zone only (malloc_size asks every zone, CoreAudio's and Metal's
+    // allocators too, which made this most of a render thread's time). A block on the heap is in it.
+    static malloc_zone_t *dz;
+    if (!dz) dz = malloc_default_zone();
+    return dz->size(dz, (const void *)(uintptr_t)v) >= 32;
 }
 static void wrap_args(a64_regs *in);
 static void wrap_block(uint64_t v) {
@@ -112,6 +128,13 @@ static void wrap_block(uint64_t v) {
     }
 }
 void a64_wrap_args(a64_regs *in) { wrap_args(in); }
+void a64_wrap_args_mask(a64_regs *in, unsigned mask) {
+    for (int k = 0; k < 8; k++)
+        if (mask & (1u << k)) {
+            in->x[k] = wrap_code(in->x[k], "callback");
+            wrap_block(in->x[k]);
+        }
+}
 static void wrap_args(a64_regs *in) {
     for (int k = 0; k < 8; k++) {
         in->x[k] = wrap_code(in->x[k], "callback");
@@ -479,6 +502,7 @@ static int a64_readable(uint64_t a, size_t n) {
 static void objc_variadic(cpu_t *c, void *fn, int nfixed, int fmt_arg);
 static void call_import(cpu_t *c, x_import *im) {
     im->calls++;
+    if (im->plain) { call_generic(c, im->fn); return; }
     // ___chkstk_darwin (____chkstk_darwin as a symbol) probes the stack pages below rsp for a frame of rax bytes and returns with
     // rax unchanged (its own convention, not the ABI's). Guest stacks are allocated up front: just
     // return, keeping rax.

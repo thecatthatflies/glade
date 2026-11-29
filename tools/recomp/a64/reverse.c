@@ -27,16 +27,41 @@ static void make_key(void) { pthread_key_create(&guest_sp_key, NULL); pthread_ke
 void a64_set_guest_sp(uint64_t sp) { pthread_once(&once, make_key); pthread_setspecific(guest_sp_key, (void *)(uintptr_t)sp); }
 uint64_t a64_guest_sp(void) { pthread_once(&once, make_key); return (uint64_t)(uintptr_t)pthread_getspecific(guest_sp_key); }
 
+// Trampolines by (target, types): an open-addressing table of index + 1, read without the lock
+// (a slot is published only once its trampoline is filled in), since native code asks for the
+// same callbacks over and over (each call that passes one).
+#define NSLOT (4 * NTRAMP)
+static unsigned slots[NSLOT];
+static uint64_t key_hash(uint64_t target, const char *types) {
+    uint64_t h = target * 0x9e3779b97f4a7c15ull;
+    if (types) for (const char *q = types; *q; q++) h = (h ^ (uint8_t)*q) * 0x100000001b3ull;
+    return h ^ (h >> 29);
+}
+static int same(const tramp_t *t, uint64_t target, const char *types) {
+    return t->target == target && (t->types == types || (types && t->types && !strcmp(t->types, types)));
+}
+static long find(uint64_t target, const char *types, uint64_t h) {
+    for (unsigned k = (unsigned)(h % NSLOT);; k = (k + 1) % NSLOT) {
+        unsigned v = __atomic_load_n(&slots[k], __ATOMIC_ACQUIRE);
+        if (!v) return -1 - (long)k;           // not there: where it would go
+        if (same(&tramps[v - 1], target, types)) return v - 1;
+    }
+}
+
 void *a64_native_entry_typed(uint64_t target, const char *types, const char *what) {
+    uint64_t h = key_hash(target, types);
+    long i = find(target, types, h);
+    if (i >= 0) return a64_tramps + 8 * i;
     pthread_mutex_lock(&lock);
-    for (unsigned i = 0; i < ntramps; i++)
-        if (tramps[i].target == target && (tramps[i].types == types || (types && tramps[i].types && !strcmp(tramps[i].types, types)))) {
-            pthread_mutex_unlock(&lock);
-            return a64_tramps + 8 * i;
-        }
-    if (ntramps == NTRAMP) { fprintf(stderr, "[reverse] out of trampolines\n"); abort(); }
-    unsigned i = ntramps++;
-    tramps[i] = (tramp_t){target, what, types};
+    i = find(target, types, h);                // (another thread may have added it)
+    if (i < 0) {
+        if (ntramps == NTRAMP) { fprintf(stderr, "[reverse] out of trampolines\n"); abort(); }
+        unsigned k = (unsigned)(-1 - i);
+        i = ntramps;
+        tramps[i] = (tramp_t){target, what, types};
+        __atomic_store_n(&ntramps, ntramps + 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&slots[k], (unsigned)i + 1, __ATOMIC_RELEASE);
+    }
     pthread_mutex_unlock(&lock);
     return a64_tramps + 8 * i;
 }
