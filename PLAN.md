@@ -655,3 +655,22 @@ that differs, a few seconds each):
      win64-to-arm64 thunks; the bridge and loader themselves just build for arm64.
   5. exceptions: il2cpp's seh emulation and unity's c++ exceptions, over lifted frames.
   then one arm64 app: lifted unity + lifted GameAssembly + bridge, no rosetta.
+
+### 2026-11-28: lifted unity code runs natively on arm64
+- `a64/`: an x86-64 mach-o loader for arm64 processes (map, rebase, bind: data imports to the native
+  symbols, function imports to thunk markers), import thunks (system v -> aapcs64 register copy,
+  and a type-encoding marshaller for structs by value and struct results, used for objc_msgSend and
+  friends), reverse trampolines (a fixed bank, no jit) for native code calling lifted code, with
+  function pointers and blocks found by value in import arguments, and objective-c registration
+  of the image's classes, selectors and ivar offsets.
+- first light: `a64run.py` runs unity's own openssl bignum code (lifted, built for arm64 on the
+  debian box with `cross/build.sh` TARGET=arm64-apple-macos11) to compute 50!, through import
+  thunks for malloc, free, bzero and strlen. the digits match.
+- the lifter now takes 98.4% of unityplayer (63,152 of 64,149; the rest is mostly data decoded as
+  code): mmx, saturating/packing sse, pshufb, palignr, packed shifts, movmsk, bsf/bsr, shld/shrd,
+  byte mul/div, gs-relative thread-locals (the tsd array, tpidrro_el0 on arm64), rep ret, ud2, and
+  clang switch tables with hoisted bases. a latent bug fixed on the way: shifts by a zero count in
+  cl now zero-extend a 32-bit destination. 311 instruction cases pass on x86 and natively on arm64.
+- next: a host that boots the player on arm64: run unity's static initializers and objc setup,
+  bring up the bridge built for arm64 (and GameAssembly lifted into the same runtime, with
+  win64 -> aapcs64 thunks for the loader's shims), then PlayerMain; fix what breaks.
