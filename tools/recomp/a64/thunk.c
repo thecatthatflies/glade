@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "a64.h"
 
@@ -191,6 +192,28 @@ static void objc_variadic(cpu_t *c, void *fn, int nfixed, int fmt_arg) {
     c->gpr[RSP] = sp + 8;
 }
 
+// A frame meter (GLADE_FPS=1): each presentDrawable: is a frame. Once a second it logs the frame
+// rate, the mean and the longest frame time, so a cutscene or an area can be measured as it runs.
+static void frame_meter(void) {
+    static int on = -1;
+    static double last, start, worst, sum;
+    static unsigned n;
+    if (on < 0) on = getenv("GLADE_FPS") != NULL;
+    if (!on) return;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    double t = ts.tv_sec + ts.tv_nsec * 1e-9;
+    if (!start) { start = last = t; return; }
+    double dt = t - last;
+    last = t;
+    if (dt > worst) worst = dt;
+    sum += dt;
+    if (++n, sum >= 1.0) {
+        fprintf(stderr, "[fps] t=%.0f %.1f fps, mean %.1f ms, worst %.1f ms\n", t - start, n / sum, 1e3 * sum / n, 1e3 * worst);
+        n = 0, sum = worst = 0;
+    }
+}
+
 static int call_objc(cpu_t *c, x_import *im) {
     const char *n = im->name;
     if (strncmp(n, "_objc_msgSend", 13)) return 0;
@@ -212,6 +235,7 @@ static int call_objc(cpu_t *c, x_import *im) {
     // A variadic method (stringWithFormat:, appendFormat:, ...): its type encoding has no varargs,
     // which arm64 passes on the stack, laid out by the format (an NSString).
     const char *sname = sel_getName(sel);
+    if (sname[0] == 'p' && !strcmp(sname, "presentDrawable:")) frame_meter();
     size_t sl0 = strlen(sname);
     static const char *const fmt_ends[] = {"WithFormat:", "format:", "appendFormat:", "AppendingFormat:"};
     int is_fmt = 0;
