@@ -14,7 +14,7 @@
 #define GUEST_STACK (8u << 20)
 extern char a64_tramps[];
 
-typedef struct { uint64_t target; const char *what; } tramp_t;
+typedef struct { uint64_t target; const char *what, *types; } tramp_t;
 static tramp_t tramps[NTRAMP];
 static unsigned ntramps;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -27,16 +27,21 @@ static void make_key(void) { pthread_key_create(&guest_sp_key, NULL); pthread_ke
 void a64_set_guest_sp(uint64_t sp) { pthread_once(&once, make_key); pthread_setspecific(guest_sp_key, (void *)(uintptr_t)sp); }
 uint64_t a64_guest_sp(void) { pthread_once(&once, make_key); return (uint64_t)(uintptr_t)pthread_getspecific(guest_sp_key); }
 
-void *a64_native_entry(uint64_t target, const char *what) {
+void *a64_native_entry_typed(uint64_t target, const char *types, const char *what) {
     pthread_mutex_lock(&lock);
     for (unsigned i = 0; i < ntramps; i++)
-        if (tramps[i].target == target) { pthread_mutex_unlock(&lock); return a64_tramps + 8 * i; }
+        if (tramps[i].target == target && (tramps[i].types == types || (types && tramps[i].types && !strcmp(tramps[i].types, types)))) {
+            pthread_mutex_unlock(&lock);
+            return a64_tramps + 8 * i;
+        }
     if (ntramps == NTRAMP) { fprintf(stderr, "[reverse] out of trampolines\n"); abort(); }
     unsigned i = ntramps++;
-    tramps[i] = (tramp_t){target, what};
+    tramps[i] = (tramp_t){target, what, types};
     pthread_mutex_unlock(&lock);
     return a64_tramps + 8 * i;
 }
+
+void *a64_native_entry(uint64_t target, const char *what) { return a64_native_entry_typed(target, NULL, what); }
 
 uint64_t a64_tramp_target(const void *p) {     // a trampoline's lifted target (0: not one)
     uint64_t off = (uint64_t)((const char *)p - a64_tramps);
@@ -59,7 +64,13 @@ void a64_reverse(uint64_t i, a64_regs *r) {
         }
     }
     sp = (sp - 256) & ~15ull;                // below whatever the interrupted code had (no red zone
-    cpu_t c;                                 // in lifted code, but stay clear anyway)
+                                             // in lifted code, but stay clear anyway)
+    if (t->types) {                          // an Objective-C method: by its type encoding
+        if (a64_enter_typed(f, r, t->types, sp)) { fprintf(stderr, "[reverse] %s: can't pass %s\n", t->what, t->types); abort(); }
+        a64_set_guest_sp(outer);
+        return;
+    }
+    cpu_t c;
     memset(&c, 0, sizeof c);
     for (int k = 0; k < 6; k++) c.gpr[int_regs[k]] = r->x[k];
     for (int k = 0; k < 8; k++) memcpy(c.xmm[k], r->v[k], 16);

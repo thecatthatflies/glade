@@ -222,3 +222,98 @@ int a64_call_typed(cpu_t *c, void *fn, const char *types) {
     c->gpr[RSP] = sp + 8;
     return 0;
 }
+
+// The other way: native code calling lifted function f with arguments of `types` (AAPCS64 in *r,
+// with r->nstack holding the address of the caller's stack arguments), on guest stack sp. The
+// result goes back into *r (x0, x1, q0-q3; through x8 for a large one).
+int a64_enter_typed(lifted_fn f, a64_regs *r, const char *types, uint64_t sp) {
+    ty res;
+    const char *p = describe(types, &res);
+    cpu_t c;
+    memset(&c, 0, sizeof c);
+    unsigned xi = 0, vi = 0, gi = 0, si = 0;
+    const uint8_t *astk = (const uint8_t *)(uintptr_t)r->nstack;
+    uint64_t aoff = 0;
+    uint8_t sstk[256];                       // System V stack arguments, built here, copied below
+    unsigned soff = 0;
+    uint8_t rbuf[64] = {0};
+    int a64_indirect = res.is_struct && res.size > 16 && !res.nfp;
+    int sysv_mem = res.size && sysv_memory(&res);
+    uint64_t sret = 0;
+    if (sysv_mem) {
+        sret = a64_indirect ? r->x[8] : (uint64_t)(uintptr_t)rbuf;
+        c.gpr[int_regs[gi++]] = sret;
+    }
+    while (*p) {
+        ty a;
+        p = describe(p, &a);
+        if (!a.size) continue;
+        uint8_t buf[64] = {0};
+        if (a.size > sizeof buf) return -1;
+        // Fetch from AAPCS64.
+        if (a.nfp && vi + (unsigned)a.nfp <= 8) {
+            unsigned m = a.fp[0] == 'f' ? 4 : 8;
+            for (int k = 0; k < a.nfp; k++) memcpy(buf + m * k, r->v[vi++], m);
+        } else if (a.is_float && vi < 8) {
+            memcpy(buf, r->v[vi++], a.size);
+        } else if (a.is_struct && a.size > 16 && !a.nfp) {
+            uint64_t ptr;
+            if (xi < 8) ptr = r->x[xi++];
+            else { aoff = (aoff + 7) & ~7ull; memcpy(&ptr, astk + aoff, 8); aoff += 8; }
+            memcpy(buf, (void *)(uintptr_t)ptr, a.size);
+        } else {
+            unsigned nx = (a.size + 7) / 8;
+            if (!a.is_float && !a.nfp && xi + nx <= 8) {
+                for (unsigned e = 0; e < nx; e++) memcpy(buf + 8 * e, &r->x[xi++], 8);
+            } else {
+                xi = a.is_float || a.nfp ? xi : 8;
+                unsigned al = a.align < 8 ? a.align : 8;
+                aoff = (aoff + al - 1) & ~(uint64_t)(al - 1);
+                memcpy(buf, astk + aoff, a.size);
+                aoff += a.size;
+            }
+        }
+        // Place for System V.
+        int mem = sysv_memory(&a);
+        unsigned ne = (a.size + 7) / 8, need_i = 0, need_s = 0;
+        if (!mem) {
+            for (unsigned e = 0; e < ne; e++) (a.is_struct ? a.cls[e] : (a.is_float ? 'S' : 'I')) == 'S' ? need_s++ : need_i++;
+            mem = gi + need_i > 6 || si + need_s > 8;
+        }
+        if (mem) {
+            if (soff + ((a.size + 7) & ~7u) > sizeof sstk) return -1;
+            memcpy(sstk + soff, buf, a.size);
+            soff += (a.size + 7) & ~7u;
+        } else {
+            for (unsigned e = 0; e < ne; e++) {
+                char k = a.is_struct ? a.cls[e] : (a.is_float ? 'S' : 'I');
+                unsigned n = a.size - 8 * e < 8 ? a.size - 8 * e : 8;
+                if (k == 'S') memcpy(c.xmm[si++], buf + 8 * e, n);
+                else memcpy(&c.gpr[int_regs[gi++]], buf + 8 * e, n);
+            }
+        }
+    }
+    sp = (sp - soff) & ~15ull;
+    memcpy((void *)(uintptr_t)sp, sstk, soff);
+    sp -= 8;
+    ST64(sp, 0);                             // the return address
+    c.gpr[RSP] = sp;
+    f(&c);
+    // The result, from System V to AAPCS64.
+    if (res.size) {
+        if (!sysv_mem) {
+            unsigned ne = (res.size + 7) / 8, ri = 0, rs = 0;
+            for (unsigned e = 0; e < ne; e++) {
+                char k = res.is_struct ? res.cls[e] : (res.is_float ? 'S' : 'I');
+                if (k == 'S') memcpy(rbuf + 8 * e, c.xmm[rs++], 8);
+                else memcpy(rbuf + 8 * e, &c.gpr[ri++ ? RDX : RAX], 8);
+            }
+        }
+        if (!a64_indirect) {
+            if (res.nfp) { unsigned m = res.fp[0] == 'f' ? 4 : 8; for (int k = 0; k < res.nfp; k++) { memset(r->v[k], 0, 16); memcpy(r->v[k], rbuf + m * k, m); } }
+            else if (res.is_float) { memset(r->v[0], 0, 16); memcpy(r->v[0], rbuf, res.size); }
+            else { memset(r->x, 0, 16); memcpy(r->x, rbuf, res.size <= 16 ? res.size : 16); }
+        }
+    }
+    return 0;
+}

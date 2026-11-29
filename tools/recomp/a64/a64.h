@@ -48,3 +48,8 @@ void *a64_native_entry(uint64_t target, const char *what);
 uint64_t a64_tramp_target(const void *p);    // a trampoline's target, 0 if p isn't one
 void a64_set_guest_sp(uint64_t sp);          // the guest stack native code was called from
 uint64_t a64_guest_sp(void);
+void *a64_native_entry_typed(uint64_t target, const char *types, const char *what);   // types: objc encoding
+// marshal.c: calls by Objective-C type encoding (structs by value, large results).
+int a64_call_typed(cpu_t *c, void *fn, const char *types);
+int a64_enter_typed(lifted_fn f, a64_regs *r, const char *types, uint64_t sp);
+void a64_objc_setup(const x_image *im);     // objc.c

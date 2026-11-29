@@ -49,7 +49,7 @@ def main():
     srcs += [(os.path.join(SRC, "lifted_table.c"), os.path.join(OUT, "lifted_table.o"))]
     srcs += [(os.path.join(d, f), os.path.join(OUT, f + ".o")) for d, f in
              [(rt, "rt_arm64.c"), (a64, "xload.c"), (a64, "thunk.c"), (a64, "a64call.S"), (a64, "reverse.c"),
-              (a64, "tramp.S"), (a64, "bn_test.c")]]
+              (a64, "tramp.S"), (a64, "marshal.c"), (a64, "objc.c"), (a64, "bn_test.c")]]
     if todo:
         print(f"compiling {len(todo)} chunks here", flush=True)
 
@@ -59,7 +59,7 @@ def main():
         list(ex.map(cc, srcs))
     exe = os.path.join(OUT, "bn_test")
     objs = [os.path.join(obj, os.path.basename(c) + ".o") for c in chunks] + [o for _, o in srcs[len(todo):]]
-    subprocess.run(["clang", "-arch", "arm64", *objs, "-o", exe], check=True)
+    subprocess.run(["clang", "-arch", "arm64", *objs, "-lobjc", "-o", exe], check=True)
     args = [UNITY, str(a.n)] + [symbol(s) for s in ("_BN_new", "_BN_set_word", "_BN_mul_word", "_BN_bn2dec")]
     r = subprocess.run([exe, *args], capture_output=True, text=True)
     print(r.stderr.strip())

@@ -10,6 +10,8 @@
 // variadic functions (Apple passes every variadic argument on the stack) and va_list (a struct
 // pointer on x86, a plain pointer here). Those are classified here and handled case by case.
 #include <dlfcn.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <malloc/malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -112,8 +114,40 @@ static void call_generic(cpu_t *c, void *fn) {
     c->gpr[RSP] = sp + 8;                    // the callee's ret
 }
 
+// objc_msgSend and friends: the method's type encoding, from the runtime, says how to pass the
+// arguments. x86's _stret variants (result through a hidden pointer, receiver in rsi) and the old
+// message-reference calls (_fixup: rsi points at {imp, sel}) both become arm64's objc_msgSend or
+// objc_msgSendSuper2, which return large results through x8 themselves.
+static int call_objc(cpu_t *c, x_import *im) {
+    const char *n = im->name;
+    if (strncmp(n, "_objc_msgSend", 13)) return 0;
+    int stret = strstr(n, "stret") != NULL, super = strstr(n, "Super") != NULL, fixup = strstr(n, "fixup") != NULL;
+    int recv = stret ? RSI : RDI, selr = stret ? RDX : RSI;
+    if (fixup) c->gpr[selr] = LD64(c->gpr[selr] + 8);   // {imp, sel}: its selector (registered at load)
+    SEL sel = (SEL)(uintptr_t)c->gpr[selr];
+    Class cls = Nil;
+    if (super) {                             // struct objc_super { receiver; class (current, for Super2) }
+        uint64_t sup = c->gpr[recv];
+        cls = (Class)(uintptr_t)LD64(sup + 8);
+        if (strstr(n, "Super2")) cls = class_getSuperclass(cls);
+    } else if (c->gpr[recv]) {
+        cls = object_getClass((id)(uintptr_t)c->gpr[recv]);
+    }
+    Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
+    const char *types = m ? method_getTypeEncoding(m) : NULL;
+    void *fn = super ? (strstr(n, "Super2") ? dlsym(RTLD_DEFAULT, "objc_msgSendSuper2") : (void *)objc_msgSendSuper) : (void *)objc_msgSend;
+    if (types && !a64_call_typed(c, fn, types)) return 1;
+    if (stret) {
+        fprintf(stderr, "[thunk] %s %s: no type encoding for a struct result\n", n, sel_getName(sel));
+        abort();
+    }
+    call_generic(c, fn);                     // unknown method (forwarding): plain registers
+    return 1;
+}
+
 static void call_import(cpu_t *c, x_import *im) {
     im->calls++;
+    if (call_objc(c, im)) return;
     if (im->kind == IMP_MISSING) unsupported(im, "no native function of that name");
     if (im->kind == IMP_VALIST) unsupported(im, "takes a va_list");
     if (im->kind == IMP_VARIADIC) unsupported(im, "variadic");
