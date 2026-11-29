@@ -99,7 +99,7 @@ static long find(const rt_image *im, uint64_t va) {
 // Index into GameAssembly's table (the patch mod's subsets and rt_enabled are about it).
 long rt_index(uint64_t va) { return find(&images[0], va); }
 
-lifted_fn rt_lookup(uint64_t va) {
+static lifted_fn lookup_slow(uint64_t va) {
     for (unsigned k = 0; k < nimages; k++) {
         const rt_image *im = &images[k];
         uint64_t v = va - im->slide;
@@ -110,6 +110,20 @@ lifted_fn rt_lookup(uint64_t va) {
         return !en || en[i] ? im->table[i].fn : 0;
     }
     return 0;
+}
+
+// Every call out of lifted code asks this, so the answers are cached per thread: direct-mapped,
+// in the thread's state (zeroed memory; no locking; the tables and enabled bitmaps never change
+// once code runs), fn 0 meaning original code. A thread without state yet takes the slow path.
+lifted_fn rt_lookup(uint64_t va) {
+    rt_thread *t = pthread_getspecific(rt_key);
+    if (!t) return lookup_slow(va);
+    unsigned h = (unsigned)((va ^ (va >> 12)) & (RT_LOOKUP_CACHE - 1));
+    if (t->lookup_cache[h].va == va) return t->lookup_cache[h].fn;
+    lifted_fn f = lookup_slow(va);
+    t->lookup_cache[h].fn = f;
+    t->lookup_cache[h].va = va;
+    return f;
 }
 
 void rt_call(cpu_t *c, uint64_t target) {
