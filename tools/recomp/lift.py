@@ -242,6 +242,8 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
         inner = ops.split()[0] if ops else ""
         if mn == "rep" and inner in STRING_OPS:
             return lift_string(inner, True)
+        if inner == "ret" or mn == "rep ret":    # `rep ret`: AMD's two-byte return
+            return "r4_ += 8; goto out;"
         raise Unsupported(f"{mn} {inner}".strip())
     if mn in STRING_OPS and "es:" in ops:    # movsd is also the SSE move; the string one names es:[rdi]
         return lift_string(mn, False)
@@ -270,6 +272,10 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
         return write(d, f"__builtin_bswap{d.size * 8}({read(d)})")
     if mn in ("nop", "int3") or mn.startswith("nop"):
         return "" if mn != "int3" else "__builtin_trap();"
+    if mn in ("ud2", "hlt"):
+        return "__builtin_trap();"
+    if mn in ("vzeroupper", "cld"):          # no ymm state here; the direction flag is always clear
+        return ""
     if mn in ("mov", "movabs"):
         d, s = two()
         return write(d, imm_for(s, d.size) if s.kind == "imm" else read(s, d.size))
@@ -409,6 +415,10 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
 
 
 # ---- vector (SSE) --------------------------------------------------------------------------
+def is_rep_ret(insn):
+    return insn[1] == "rep ret" or (insn[1] == "rep" and (insn[2] or "").split()[:1] == ["ret"])
+
+
 def xget(op, scalar=0):
     """An operand as an xmm_t expression. Memory loads 16 bytes, or `scalar` bytes zero-extended."""
     if op.kind == "xmm":
@@ -639,6 +649,9 @@ def lift_vector_more(mn, o):
         d, s_ = o
         e = "1.0f / a_.f[0]" if mn == "rcpss" else "1.0f / __builtin_sqrtf(a_.f[0])"
         return f"{{ xmm_t a_ = {xget(s_, 4)}; x{d.reg}_.f[0] = {e}; }}"
+    v = lift_vector_extra(mn, o)
+    if v is not None:
+        return v
     if mn == "stmxcsr":
         (d,) = o
         return f"ST32({d.addr}, rt_stmxcsr());"
@@ -647,6 +660,82 @@ def lift_vector_more(mn, o):
         return f"rt_ldmxcsr(LD32({s_.addr}));"
     return None
 
+
+# Shifts of packed integers: the element kind, and whether it shifts right arithmetically.
+PSHIFT = {"psllw": ("w", "l"), "pslld": ("d", "l"), "psllq": ("q", "l"), "psrlw": ("w", "r"), "psrld": ("d", "r"),
+          "psrlq": ("q", "r"), "psraw": ("w", "a"), "psrad": ("d", "a")}
+
+
+def lift_vector_extra(mn, o):
+    if mn in ("movntps", "movntpd", "movntdq"):          # non-temporal stores: plain stores here
+        d, s_ = o
+        return xset(d, xget(s_))
+    if mn == "unpckhps":
+        d, s_ = o
+        return f"{{ xmm_t a_ = x{d.reg}_, b_ = {xget(s_)}; x{d.reg}_.u[0] = a_.u[2]; x{d.reg}_.u[1] = b_.u[2]; x{d.reg}_.u[2] = a_.u[3]; x{d.reg}_.u[3] = b_.u[3]; }}"
+    if mn in ("movmskps", "movmskpd", "pmovmskb"):
+        d, s_ = o
+        lane, n, top = {"movmskps": ("u", 4, 31), "movmskpd": ("q", 2, 63), "pmovmskb": ("b", 16, 7)}[mn]
+        bits = " | ".join(f"((uint64_t)((x{s_.reg}_.{lane}[{i}] >> {top}) & 1) << {i})" for i in range(n))
+        return write(d, f"({bits})", 4 if d.size != 8 else 8)
+    if mn in PSHIFT:
+        k, how = PSHIFT[mn]
+        lane, slane, n = LANES[k]
+        bits = {"w": 16, "d": 32, "q": 64}[k]
+        d, s_ = o
+        cnt = str(s_.value) if s_.kind == "imm" else f"({xget(s_)}).q[0]"
+        if how == "a":                       # past the width: every bit is the sign
+            body = " ".join(f"x{d.reg}_.{slane}[{i}] >>= c_;" for i in range(n))
+            return f"{{ uint64_t c_ = {cnt}; if (c_ > {bits - 1}) c_ = {bits - 1}; {body} }}"
+        op = "<<" if how == "l" else ">>"
+        body = " ".join(f"x{d.reg}_.{lane}[{i}] = c_ > {bits - 1} ? 0 : x{d.reg}_.{lane}[{i}] {op} c_;" for i in range(n))
+        return f"{{ uint64_t c_ = {cnt}; {body} }}"
+    if mn == "pmuludq":
+        d, s_ = o
+        return (f"{{ xmm_t a_ = x{d.reg}_, b_ = {xget(s_)}; x{d.reg}_.q[0] = (uint64_t)a_.u[0] * b_.u[0]; "
+                f"x{d.reg}_.q[1] = (uint64_t)a_.u[2] * b_.u[2]; }}")
+    if mn == "pmullw":
+        d, s_ = o
+        return f"{{ xmm_t b_ = {xget(s_)}; " + " ".join(f"x{d.reg}_.w[{i}] = (uint16_t)(x{d.reg}_.h[{i}] * b_.h[{i}]);" for i in range(8)) + " }"
+    if mn in ("pmulhw", "pmulhuw"):
+        d, s_ = o
+        l = "h" if mn == "pmulhw" else "w"
+        t = "int32_t" if mn == "pmulhw" else "uint32_t"
+        return f"{{ xmm_t b_ = {xget(s_)}; " + " ".join(f"x{d.reg}_.w[{i}] = (uint16_t)(((({t})x{d.reg}_.{l}[{i}] * b_.{l}[{i}])) >> 16);" for i in range(8)) + " }"
+    if mn == "pshufb":
+        d, s_ = o
+        return (f"{{ xmm_t a_ = x{d.reg}_, m_ = {xget(s_)}; for (int i_ = 0; i_ < 16; i_++) "
+                f"x{d.reg}_.b[i_] = (m_.b[i_] & 0x80) ? 0 : a_.b[m_.b[i_] & 15]; }}")
+    if mn in ("addsubps", "addsubpd"):
+        d, s_ = o
+        if mn == "addsubps":
+            return (f"{{ xmm_t b_ = {xget(s_)}; x{d.reg}_.f[0] -= b_.f[0]; x{d.reg}_.f[1] += b_.f[1]; "
+                    f"x{d.reg}_.f[2] -= b_.f[2]; x{d.reg}_.f[3] += b_.f[3]; }}")
+        return f"{{ xmm_t b_ = {xget(s_)}; x{d.reg}_.d[0] -= b_.d[0]; x{d.reg}_.d[1] += b_.d[1]; }}"
+    if mn == "pinsrw":
+        d, s_, imm = o
+        return f"x{d.reg}_.w[{imm.value & 7}] = (uint16_t)({read(s_, 2) if s_.kind == 'mem' else read(s_)});"
+    if mn == "pextrw" and o[1].kind == "xmm":
+        d, s_, imm = o
+        return write(d, f"(uint64_t)x{s_.reg}_.w[{imm.value & 7}]", 4 if d.size != 8 else 8)
+    if mn == "palignr":
+        d, s_, imm = o
+        k = imm.value
+        return (f"{{ uint8_t t_[32]; xmm_t b_ = {xget(s_)}; memcpy(t_, &b_, 16); memcpy(t_ + 16, &x{d.reg}_, 16); "
+                f"for (int i_ = 0; i_ < 16; i_++) x{d.reg}_.b[i_] = i_ + {k} < 32 ? t_[i_ + {k}] : 0; }}")
+    if mn in ("phaddd", "phaddw"):
+        d, s_ = o
+        lane, n = ("u", 4) if mn == "phaddd" else ("w", 8)
+        h = n // 2
+        sets = " ".join(f"x{d.reg}_.{lane}[{i}] = a_.{lane}[{2 * i}] + a_.{lane}[{2 * i + 1}];" for i in range(h))
+        sets += " " + " ".join(f"x{d.reg}_.{lane}[{h + i}] = b_.{lane}[{2 * i}] + b_.{lane}[{2 * i + 1}];" for i in range(h))
+        return f"{{ xmm_t a_ = x{d.reg}_, b_ = {xget(s_)}; {sets} }}"
+    if mn == "pmaddubsw":                    # unsigned bytes of d times signed bytes of s, pairs summed, saturated
+        d, s_ = o
+        return (f"{{ xmm_t a_ = x{d.reg}_, b_ = {xget(s_)}; for (int i_ = 0; i_ < 8; i_++) {{ "
+                f"int v_ = a_.b[2 * i_] * b_.c[2 * i_] + a_.b[2 * i_ + 1] * b_.c[2 * i_ + 1]; "
+                f"x{d.reg}_.h[i_] = (int16_t)(v_ > 32767 ? 32767 : v_ < -32768 ? -32768 : v_); }} }}")
+    return None
 
 # ---- atomics, divide, multiply, bit tests -------------------------------------------------
 def lift_atomic(mn, o, locked):
@@ -946,7 +1035,7 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
             last = [x for x in insns if a0 <= x[0] < a1]
             while last and last[-1][1] == "int3":
                 last.pop()
-            if last and last[-1][1] not in ("ret", "jmp", "int3", "call"):
+            if last and last[-1][1] not in ("ret", "jmp", "int3", "call", "ud2", "hlt") and not is_rep_ret(last[-1]):
                 raise Unsupported("a piece falls off its end")
     SWITCHES.clear()
     SWITCHES.update(find_switches(insns, pe, start, end) if image is None else clang_switches)
@@ -979,7 +1068,7 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
     last = insns[-1][1]
     if last == "call":                       # a call that never returns (IL2CPP's throw helpers)
         body.append("  __builtin_trap();  // the call above does not return")
-    elif last not in ("ret", "jmp", "int3"):
+    elif last not in ("ret", "jmp", "int3", "ud2", "hlt") and not is_rep_ret(insns[-1]):
         raise Unsupported("falls off the end")
     regs = ", ".join(f"r{i}_ = c->gpr[{i}]" for i in range(16))
     store = SPILL

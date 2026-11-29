@@ -1,0 +1,41 @@
+// Running lifted x86-64 code in an arm64 process (roadmap step 5, stage 4): the x86 image loader
+// (xload.c), import thunks (thunk.c) and the arm64 call trampoline (a64call.S).
+#pragma once
+#include <stdint.h>
+
+#include "recomp.h"
+
+typedef struct {
+    uint64_t base, size;                     // mapped at base + vmaddr: base is the slide
+    uint64_t seg_addr[16];                   // vmaddr of each segment, by index
+} x_image;
+int x_load(const char *path, x_image *img);
+
+enum { IMP_GENERIC, IMP_VARIADIC, IMP_VALIST, IMP_MISSING };
+typedef struct {
+    const char *name;                        // with the leading underscore
+    void *fn;                                // the native function (NULL: not found)
+    int kind, nfixed;                        // IMP_*; fixed arguments of a variadic function
+    uint64_t calls;
+} x_import;
+extern x_import *x_imports;
+extern unsigned x_nimports;
+extern uint64_t x_marker_base;               // import i is called at x_marker_base + 16 * i
+void a64_classify(x_import *im);
+
+// The register file for a native arm64 call (layout used by a64call.S).
+typedef struct {
+    uint64_t x[9];                           // 0: x0-x7, x8 (indirect result)
+    uint64_t pad;
+    uint8_t v[8][16];                        // 80: q0-q7
+    uint64_t nstack;                         // 208: stack arguments, 8-byte slots
+    uint64_t stack[32];                      // 216
+} a64_regs;
+void a64_call(const a64_regs *in, void *fn, a64_regs *out);
+
+lifted_fn rt_lookup(uint64_t va);          // rt_arm64.c
+int rt_add_image(uint64_t slide, const lifted_entry *t, unsigned count, const unsigned char *enabled);
+
+// Calls from lifted code to addresses with no lifted function (rt_arm64.c's rt_native_call).
+void a64_native_call(cpu_t *c, uint64_t target);
+extern x_image *a64_main_image;              // for naming unlifted functions in errors

@@ -56,6 +56,18 @@ CASES = [
     "movd xmm0, eax", "movq xmm1, rcx", "movd edx, xmm2", "movq r8, xmm3", "movss xmm4, [rdi]", "movsd xmm5, [rsi]",
     "movss [rdi], xmm6", "movsd xmm7, xmm8", "movaps xmm9, xmm10", "movups xmm11, [rdi]", "movdqu [rsi], xmm12",
     "psrldq xmm0, 3", "pslldq xmm1, 5",
+    # more sse
+    "movntps [rdi], xmm1", "unpckhps xmm0, xmm1", "unpckhps xmm2, [rsi]",
+    "movmskps eax, xmm0", "movmskpd ecx, xmm1", "pmovmskb edx, xmm2", "movmskps r9d, xmm9",
+    *[f"{op} xmm0, {n}" for op in ("psllw", "pslld", "psllq", "psrlw", "psrld", "psrlq", "psraw", "psrad") for n in (0, 3, 15, 40)],
+    "pslld xmm0, xmm1", "psrlq xmm2, xmm3", "psrad xmm4, xmm5", "psllq xmm6, [rdi]",
+    "movq xmm1, rcx\npslld xmm0, xmm1", "movq xmm1, rcx\npsrad xmm0, xmm1", "movq xmm1, rcx\npsrlw xmm0, xmm1",
+    "pmuludq xmm0, xmm1", "pmuludq xmm2, [rsi]", "pmullw xmm0, xmm1", "pmulhw xmm2, xmm3", "pmulhuw xmm4, xmm5",
+    "pshufb xmm0, xmm1", "pshufb xmm2, [rdi]", "addsubps xmm0, xmm1", "addsubpd xmm2, xmm3",
+    "pinsrw xmm0, eax, 3", "pinsrw xmm1, word ptr [rdi], 7", "pextrw eax, xmm2, 5",
+    "palignr xmm0, xmm1, 0", "palignr xmm0, xmm1, 5", "palignr xmm0, xmm1, 16", "palignr xmm0, xmm1, 20", "palignr xmm2, [rsi], 9",
+    "phaddd xmm0, xmm1", "phaddw xmm2, xmm3", "pmaddubsw xmm0, xmm1", "pmaddubsw xmm2, [rdi]",
+    "add rax, 1\nrep ret",
     # addresses: the library is slid by dyld, so these check the lifter's slide-relative addresses
     "lea rax, [rip + _data]", "mov rcx, qword ptr [rip + _data + 8]", "movups xmm0, [rip + _data]",
     "mov qword ptr [rip + _counter], rcx\nadd qword ptr [rip + _counter], 7\nmov rax, qword ptr [rip + _counter]",
