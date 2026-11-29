@@ -37,6 +37,8 @@ def main():
     ap.add_argument("--remote", help="user@host:objdir with arm64 chunk objects")
     ap.add_argument("--ssh", default="ssh")
     ap.add_argument("--n", type=int, default=50)
+    ap.add_argument("--extra-remote", help="user@host:objdir with objects of build/recomp/a64/extra (functions the lifter takes now that\n"
+                                          "the unityrun build didn't: a second table)")
     a = ap.parse_args()
     obj = os.path.join(OUT, "obj")
     os.makedirs(obj, exist_ok=True)
@@ -59,6 +61,13 @@ def main():
         list(ex.map(cc, srcs))
     exe = os.path.join(OUT, "bn_test")
     objs = [os.path.join(obj, os.path.basename(c) + ".o") for c in chunks] + [o for _, o in srcs[len(todo):]]
+    extra = os.path.join(OUT, "extra")
+    if a.extra_remote:
+        xobj = os.path.join(OUT, "xobj")
+        os.makedirs(xobj, exist_ok=True)
+        subprocess.run(["rsync", "-az", "-e", a.ssh, a.extra_remote.rstrip("/") + "/", xobj + "/"], check=True)
+        cc((os.path.join(extra, "extra_table.c"), os.path.join(OUT, "extra_table.o")))
+        objs += sorted(glob.glob(os.path.join(xobj, "*.o"))) + [os.path.join(OUT, "extra_table.o")]
     subprocess.run(["clang", "-arch", "arm64", *objs, "-lobjc", "-o", exe], check=True)
     args = [UNITY, str(a.n)] + [symbol(s) for s in ("_BN_new", "_BN_set_word", "_BN_mul_word", "_BN_bn2dec")]
     r = subprocess.run([exe, *args], capture_output=True, text=True)

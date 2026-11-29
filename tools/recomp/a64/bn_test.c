@@ -11,6 +11,8 @@
 #include "a64.h"
 
 uint64_t up_slide;                           // the lifted code's slide (rt/up_slide.c on x86)
+extern const lifted_entry extra_table[] __attribute__((weak));   // a second table, if linked
+extern const unsigned extra_count __attribute__((weak));
 extern void (*rt_native_call)(cpu_t *c, uint64_t target);
 static uint8_t *guest_stack;
 
@@ -37,6 +39,7 @@ int main(int argc, char **argv) {
     up_slide = img.base;
     rt_native_call = a64_native_call;
     rt_add_image(img.base, lifted_table, lifted_count, NULL);
+    if (extra_table) rt_add_image(img.base, extra_table, extra_count, NULL);
     guest_stack = malloc(8 << 20);
     int n = atoi(argv[2]);
     uint64_t bn_new = strtoull(argv[3], 0, 16), set_word = strtoull(argv[4], 0, 16),

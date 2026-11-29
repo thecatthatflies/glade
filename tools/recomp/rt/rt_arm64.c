@@ -37,7 +37,7 @@ lifted_fn rt_lookup(uint64_t va) {
         uint64_t v = va - im->slide;
         if (v < im->lo || v > im->hi) continue;
         long i = find(im, v);
-        if (i < 0) return 0;
+        if (i < 0) continue;                 // another table for the same image may have it
         return !im->enabled || im->enabled[i] ? im->table[i].fn : 0;
     }
     return 0;

@@ -73,8 +73,18 @@ RIP_LEA = re.compile(r"\[rip ([+-]) (0x[0-9a-f]+)\]$")
 
 def find_switches_clang(insns, image, start, end):
     """clang's switch: cmp idx, N; ja default; ...; lea base, [rip + table]; movsxd r,
-    dword ptr [base + 4*idx]; add r, base; jmp r. Table entries are offsets from the table.
-    Returns {jmp va: [targets]}."""
+    dword ptr [base + 4*idx]; add r, base; jmp r. Table entries are offsets from the table. The
+    lea can be hoisted far above (out of a loop), and base or index can arrive through register
+    copies (mov rdx, rcx), so the search goes back a long way following copies; every target
+    landing inside the function is what makes a match believable. Returns {jmp va: [targets]}."""
+    def dest(ops):
+        d = ops.partition(", ")[0]
+        return REGS[d][0] if d in REGS else None
+
+    def source_reg(ops):
+        s_ = ops.partition(", ")[2]
+        return REGS[s_][0] if s_ in REGS else None
+
     out = {}
     for k, (va, mn, ops) in enumerate(insns):
         if mn != "jmp" or ops not in REGS or k < 3:
@@ -86,28 +96,45 @@ def find_switches_clang(insns, image, start, end):
         a, _, base = add[2].partition(", ")
         if a not in REGS or REGS[a][0] != r or base not in REGS:
             continue
-        table = idx = None
+        idx = None
         for j in range(k - 2, max(-1, k - 10), -1):
             pmn, pops = insns[j][1], insns[j][2]
-            m = CLANG_LOAD.search(pops) if pmn == "movsxd" and load is None else None
+            m = CLANG_LOAD.search(pops) if pmn == "movsxd" else None
             if m and REGS.get(m.group(1), (None,))[0] == REGS[base][0]:
                 load, idx = j, m.group(2)
+                break
+        if load is None:
+            continue
+        table, tracked = None, REGS[base][0]
+        for j in range(load - 1, max(-1, load - 400), -1):
+            pmn, pops = insns[j][1], insns[j][2]
+            if dest(pops) != tracked:
                 continue
-            if load is not None and pmn == "lea":
-                d, _, src = pops.partition(", ")
-                lm = RIP_LEA.search(src)
-                if d in REGS and REGS[d][0] == REGS[base][0] and lm:
-                    disp = int(lm.group(2), 16) * (1 if lm.group(1) == "+" else -1)
-                    table = insns[j + 1][0] + disp
-                    break
+            if pmn == "mov" and source_reg(pops) is not None:
+                tracked = source_reg(pops)   # base came through a copy: follow it
+                continue
+            lm = RIP_LEA.search(pops.partition(", ")[2]) if pmn == "lea" else None
+            if lm:
+                disp = int(lm.group(2), 16) * (1 if lm.group(1) == "+" else -1)
+                table = insns[j + 1][0] + disp
+            break                            # written some other way: no table here
         if table is None:
             continue
+        aliases, tracked = {REGS[idx][0]}, REGS[idx][0]   # the index and registers it was copied from
+        for j in range(load - 1, max(-1, load - 24), -1):
+            pmn, pops = insns[j][1], insns[j][2]
+            if pmn != "cmp" and dest(pops) == tracked:
+                if pmn in ("mov", "movsxd", "movzx") and source_reg(pops) is not None:
+                    tracked = source_reg(pops)
+                    aliases.add(tracked)
+                    continue
+                break
         bound = None
-        for j in range(load - 1, max(-1, load - 16), -1):
+        for j in range(load - 1, max(-1, load - 24), -1):
             pmn, pops = insns[j][1], insns[j][2]
             if pmn == "cmp":
                 a, _, b = pops.partition(", ")
-                if a in REGS and REGS[a][0] == REGS[idx][0] and re.fullmatch(r"0x[0-9a-f]+|\d+", b):
+                if a in REGS and REGS[a][0] in aliases and re.fullmatch(r"0x[0-9a-f]+|\d+", b):
                     bound = int(b, 0)
                 break
         if bound is None or bound > 4096:
