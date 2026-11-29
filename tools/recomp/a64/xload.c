@@ -21,6 +21,19 @@
 x_image *a64_images[8];
 unsigned a64_nimages;
 x_image *a64_image_at(uint64_t addr) {
+    // Most values asked about (arguments of native calls) are in no image: the span of all of
+    // them first, recomputed when one is added.
+    static unsigned seen;
+    static uint64_t lo, hi;
+    if (seen != a64_nimages) {
+        uint64_t l = ~0ull, h = 0;
+        for (unsigned i = 0; i < a64_nimages; i++) {
+            if (a64_images[i]->base < l) l = a64_images[i]->base;
+            if (a64_images[i]->base + a64_images[i]->size > h) h = a64_images[i]->base + a64_images[i]->size;
+        }
+        lo = l, hi = h, seen = a64_nimages;
+    }
+    if (addr < lo || addr >= hi) return NULL;
     for (unsigned i = 0; i < a64_nimages; i++)
         if (addr - a64_images[i]->base < a64_images[i]->size) return a64_images[i];
     return NULL;

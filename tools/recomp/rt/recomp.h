@@ -151,6 +151,26 @@ void rt_frame_pop(rt_frame *f);
 void rt_resume(const cpu_t *ctx, uint64_t rip) __attribute__((noreturn));
 
 // ---- memory -------------------------------------------------------------------------------
+#if defined(RT_TSO) && defined(__aarch64__)
+// x86's memory order on arm64 (built with -DRT_TSO): x86 code relies on its loads not passing
+// earlier loads and its stores not passing earlier stores (a lock-free queue publishes with a
+// plain mov), which arm64 doesn't promise. Loads are acquires and stores releases (ldapr/stlr
+// when aligned, as atomics need; a fence around a plain access when not).
+#define RT_LD_(T, a) ({ uintptr_t _a = (uintptr_t)(a); T _v;                                          \
+    if (!(_a & (sizeof(T) - 1))) _v = __atomic_load_n((const T *)_a, __ATOMIC_ACQUIRE);               \
+    else { memcpy(&_v, (const void *)_a, sizeof(T)); __atomic_thread_fence(__ATOMIC_ACQUIRE); } _v; })
+#define RT_ST_(T, a, v) do { uintptr_t _a = (uintptr_t)(a); T _v = (T)(v);                            \
+    if (!(_a & (sizeof(T) - 1))) __atomic_store_n((T *)_a, _v, __ATOMIC_RELEASE);                      \
+    else { __atomic_thread_fence(__ATOMIC_RELEASE); memcpy((void *)_a, &_v, sizeof(T)); } } while (0)
+#define LD8(a)  RT_LD_(uint8_t, a)
+#define LD16(a) RT_LD_(uint16_t, a)
+#define LD32(a) RT_LD_(uint32_t, a)
+#define LD64(a) RT_LD_(uint64_t, a)
+#define ST8(a, v)  RT_ST_(uint8_t, a, v)
+#define ST16(a, v) RT_ST_(uint16_t, a, v)
+#define ST32(a, v) RT_ST_(uint32_t, a, v)
+#define ST64(a, v) RT_ST_(uint64_t, a, v)
+#else
 #define LD8(a)  (*(const uint8_t *)(uintptr_t)(a))
 #define LD16(a) ({ uint16_t _v; memcpy(&_v, (const void *)(uintptr_t)(a), 2); _v; })
 #define LD32(a) ({ uint32_t _v; memcpy(&_v, (const void *)(uintptr_t)(a), 4); _v; })
@@ -159,6 +179,7 @@ void rt_resume(const cpu_t *ctx, uint64_t rip) __attribute__((noreturn));
 #define ST16(a, v) do { uint16_t _v = (uint16_t)(v); memcpy((void *)(uintptr_t)(a), &_v, 2); } while (0)
 #define ST32(a, v) do { uint32_t _v = (uint32_t)(v); memcpy((void *)(uintptr_t)(a), &_v, 4); } while (0)
 #define ST64(a, v) do { uint64_t _v = (uint64_t)(v); memcpy((void *)(uintptr_t)(a), &_v, 8); } while (0)
+#endif
 
 // ---- lazy flags -----------------------------------------------------------------------------
 // The lifter records the last flag-setting operation in locals (kind, operands, result, size);

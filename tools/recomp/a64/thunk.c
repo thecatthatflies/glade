@@ -44,6 +44,18 @@ static const struct { const char *name; int fmt, ap; } valist[] = {
     {"_vsscanf", -2, 3}, {"_vfscanf", -2, 3},
 };
 
+// name: with the leading underscore. objc_retain and friends never take one (they're called a lot).
+static int name_may_block(const char *name) {
+    static const char *const block_takers[] = {"dispatch", "_block", "Block", "xpc_", "_os_", "_CF", "_NS", "_IO", "_MTL",
+                                               "Handler", "Callback", "Notification", "Audio", "_AU", "_CG", "_GC", "_CV"};
+    if (!strncmp(name, "_objc_retain", 12) || !strncmp(name, "_objc_release", 13) || !strncmp(name, "_objc_autorelease", 17)) return 0;
+    if (!strncmp(name, "_objc", 5)) return 1;
+    if (!strncmp(name, "_dispatch_semaphore", 19) || !strncmp(name, "_dispatch_get", 13) || !strncmp(name, "_dispatch_time", 14)) return 0;
+    for (size_t i = 0; i < sizeof block_takers / sizeof *block_takers; i++)
+        if (strstr(name, block_takers[i])) return 1;
+    return 0;
+}
+
 void a64_classify(x_import *im) {
     if (!im->fn) { im->kind = IMP_MISSING; return; }
     for (size_t i = 0; i < sizeof variadic / sizeof *variadic; i++)
@@ -56,10 +68,7 @@ void a64_classify(x_import *im) {
     im->objc = !strncmp(im->name, "_objc_msgSend", 13);
     // Blocks are only passed to a few families of C functions; checking every argument of every
     // other call (memcpy, pthread_*, ...) for one was a good part of a render thread's time.
-    static const char *const block_takers[] = {"dispatch", "_block", "Block", "xpc_", "_os_", "_CF", "_NS", "_IO", "_MTL",
-                                               "_objc", "Handler", "Callback", "Notification", "Audio", "_AU", "_CG", "_GC", "_CV"};
-    for (size_t i = 0; i < sizeof block_takers / sizeof *block_takers; i++)
-        if (strstr(im->name, block_takers[i])) im->may_block = 1;
+    im->may_block = name_may_block(im->name);
     // The imports call_import (and what it calls) treats specially, by name: any other generic
     // one is called directly, without those name compares on every call.
     static const char *const special[] = {
@@ -617,6 +626,31 @@ void a64_intercept(uint64_t addr, void (*fn)(cpu_t *)) {
     if (addr && nintercepts < 16) intercepts[nintercepts].addr = addr, intercepts[nintercepts++].fn = fn;
 }
 
+static int name_may_block(const char *name);
+// 0: not native code; 1: a native function; 2: one that may take a block.
+static uint64_t native_kind(uint64_t target) {
+    static struct { uint64_t addr, kind; } tab[8192];
+    static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
+    unsigned h = (unsigned)((target >> 2) * 0x9e3779b1u) & 8191;
+    for (unsigned k = h, n = 0; n < 8192; k = (k + 1) & 8191, n++) {
+        uint64_t a = __atomic_load_n(&tab[k].addr, __ATOMIC_ACQUIRE);
+        if (a == target) return tab[k].kind;
+        if (!a) break;
+    }
+    if (!x_is_native_code((const void *)(uintptr_t)target)) return 0;
+    Dl_info di;
+    char name[256] = "_";
+    if (dladdr((const void *)(uintptr_t)target, &di) && di.dli_sname) snprintf(name + 1, sizeof name - 1, "%s", di.dli_sname);
+    uint64_t kind = name[1] && !name_may_block(name) ? 1 : 2;   // (no name: checked, to be safe)
+    pthread_mutex_lock(&lk);
+    for (unsigned k = h, n = 0; n < 8192; k = (k + 1) & 8191, n++) {
+        if (tab[k].addr == target) break;
+        if (!tab[k].addr) { tab[k].kind = kind; __atomic_store_n(&tab[k].addr, target, __ATOMIC_RELEASE); break; }
+    }
+    pthread_mutex_unlock(&lk);
+    return kind;
+}
+
 void a64_native_call(cpu_t *c, uint64_t target) {
     for (unsigned i = 0; i < nintercepts; i++)
         if (intercepts[i].addr == target) { intercepts[i].fn(c); return; }
@@ -646,9 +680,11 @@ void a64_native_call(cpu_t *c, uint64_t target) {
         break;
     }
     // A native function reached through a pointer (dlsym, a callback table of our own code):
-    // called as a C function with the generic register mapping.
-    if (x_is_native_code((const void *)(uintptr_t)target)) {
-        call_generic(c, (void *)(uintptr_t)target);
+    // called as a C function with the generic register mapping. Whether it may take a block (by
+    // its name, as for imports) is worked out once per address.
+    uint64_t nk = native_kind(target);
+    if (nk) {
+        call_generic_b(c, (void *)(uintptr_t)target, nk == 2);
         return;
     }
     // Code made at run time, which can't have been lifted: the bridge's stub for functions of
