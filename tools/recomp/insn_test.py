@@ -68,6 +68,14 @@ CASES = [
     "palignr xmm0, xmm1, 0", "palignr xmm0, xmm1, 5", "palignr xmm0, xmm1, 16", "palignr xmm0, xmm1, 20", "palignr xmm2, [rsi], 9",
     "phaddd xmm0, xmm1", "phaddw xmm2, xmm3", "pmaddubsw xmm0, xmm1", "pmaddubsw xmm2, [rdi]",
     "add rax, 1\nrep ret",
+    "mul cl", "imul cl", "mul byte ptr [rdi]", "imul byte ptr [rsi]",
+    "mov ax, 1000\nmov cl, 9\ndiv cl", "mov ax, -1000\nmov cl, 9\nidiv cl",
+    "bsf eax, ecx", "bsr eax, ecx", "bsf rax, rdx", "bsr r8, r9", "bsf ax, cx", "mov rcx, 0\nbsf rax, rcx\nsetz dl",
+    "bsr eax, dword ptr [rdi]\nsetz cl",
+    "shld eax, ecx, 5", "shrd eax, ecx, 5", "shld rax, rdx, 33", "shrd r8, r9, 1", "shld eax, edx, cl", "shrd rax, rdx, cl",
+    "mov ecx, 0\nshl eax, cl", "mov ecx, 32\nshr eax, cl", "mov ecx, 0\nrol eax, cl", "mov ecx, 0\nsar r9d, cl",
+    "shld eax, ecx, 5\nsetc dl\nsetz bl\nsets r8b", "shrd rax, rcx, 7\nsetc dl\nsetz bl",
+
     # addresses: the library is slid by dyld, so these check the lifter's slide-relative addresses
     "lea rax, [rip + _data]", "mov rcx, qword ptr [rip + _data + 8]", "movups xmm0, [rip + _data]",
     "mov qword ptr [rip + _counter], rcx\nadd qword ptr [rip + _counter], 7\nmov rax, qword ptr [rip + _counter]",

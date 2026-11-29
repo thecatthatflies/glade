@@ -327,7 +327,7 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
                 "sar": f"(uint64_t)(({STYPE[d.size]})a_ >> n_)"}[mn]
         kind = {"shl": "FK_SHL", "sal": "FK_SHL", "shr": "FK_SHR", "sar": "FK_SAR"}[mn]
         return (f"{{ uint64_t n_ = ({cnt}) & {63 if bits == 64 else 31}, a_ = {a}; if (n_) {{ uint64_t r_ = ({expr}) & {MASK[d.size]}; "
-                f"{write(d, 'r_')} {flags(kind, 'a_', 'n_', 'r_', d.size)} }} }}")
+                f"{write(d, 'r_')} {flags(kind, 'a_', 'n_', 'r_', d.size)} }}{zero_count(d)} }}")
     if mn in ("rol", "ror"):
         d = o[0]
         cnt = read(o[1], 1) if len(o) > 1 else "1"
@@ -336,7 +336,7 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
         expr = (f"(a_ << n_) | (a_ >> ({bits} - n_))" if mn == "rol" else f"(a_ >> n_) | (a_ << ({bits} - n_))")
         cf = "r_ & 1" if mn == "rol" else f"(r_ >> {bits - 1}) & 1"
         return (f"{{ uint64_t n_ = (({cnt}) & {63 if bits == 64 else 31}) % {bits}, a_ = {a}; if (n_) {{ uint64_t r_ = ({expr}) & {MASK[d.size]}; "
-                f"{write(d, 'r_')} uint64_t c_ = {cf}; {flags('FK_CF', 'a_', 'c_', 'r_', d.size)} }} }}")
+                f"{write(d, 'r_')} uint64_t c_ = {cf}; {flags('FK_CF', 'a_', 'c_', 'r_', d.size)} }}{zero_count(d)} }}")
     if mn == "imul":
         if len(o) == 1:
             raise Unsupported("one-operand imul")
@@ -415,6 +415,12 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
 
 
 # ---- vector (SSE) --------------------------------------------------------------------------
+def zero_count(d):
+    """A shift by zero changes nothing, except that a 32-bit register is still written (and so
+    zero-extended), as for any 32-bit destination."""
+    return f" else {{ {write(d, 'a_ & 0xffffffffull')} }}" if d.kind == "reg" and d.size == 4 else ""
+
+
 def is_rep_ret(insn):
     return insn[1] == "rep ret" or (insn[1] == "rep" and (insn[2] or "").split()[:1] == ["ret"])
 
@@ -775,9 +781,22 @@ def lift_atomic(mn, o, locked):
         (s_,) = o
         n = s_.size
         bits = n * 8
-        if n == 1:
-            raise Unsupported(f"{mn} byte")
         signed = mn in ("idiv", "imul")
+        if n == 1:                           # al * src -> ax; ax / src -> al, remainder ah
+            ax = parse_operand("ax", 0)
+            if mn in ("mul", "imul"):
+                cast = "(int16_t)(int8_t)" if signed else "(uint16_t)(uint8_t)"
+                over = "p_ != (int16_t)(int8_t)p_" if signed else "(p_ >> 8) != 0"
+                return (f"{{ int32_t p_ = (int32_t)({cast}r0_) * (int32_t)({cast}{read(s_)}); p_ &= 0xffff; "
+                        f"{'if (p_ & 0x8000) p_ -= 0x10000; ' if signed else ''}{write(ax, '(uint64_t)(p_ & 0xffff)')} "
+                        f"uint64_t o_ = {over}; {flags('FK_MUL', '0', 'o_', '(uint64_t)p_', 1)} }}")
+            if signed:
+                return (f"{{ int32_t num_ = (int16_t)r0_, den_ = (int8_t){read(s_)}; if (!den_) __builtin_trap(); "
+                        f"int32_t q_ = num_ / den_, r_ = num_ % den_; if (q_ != (int8_t)q_) __builtin_trap(); "
+                        f"{write(ax, '((uint64_t)(uint8_t)r_ << 8) | (uint8_t)q_')} }}")
+            return (f"{{ uint32_t num_ = (uint16_t)r0_, den_ = (uint8_t){read(s_)}; if (!den_) __builtin_trap(); "
+                    f"uint32_t q_ = num_ / den_, r_ = num_ % den_; if (q_ > 0xff) __builtin_trap(); "
+                    f"{write(ax, '((uint64_t)r_ << 8) | q_')} }}")
         lo, hi = (f"(r0_ & {MASK[n]})", f"(r2_ & {MASK[n]})")
         wide = "__int128" if n == 8 else "int64_t"
         uwide = "unsigned __int128" if n == 8 else "uint64_t"
@@ -796,6 +815,36 @@ def lift_atomic(mn, o, locked):
                     f"{write(rd, f'(uint64_t)(p_ >> {bits})')} uint64_t o_ = p_ != ({st})p_; {flags('FK_MUL', '0', 'o_', '(uint64_t)p_', n)} }}")
         return (f"{{ {uwide} p_ = ({uwide}){lo} * ({uwide})({ut}){read(s_)}; {write(ra, '(uint64_t)p_')} "
                 f"{write(rd, f'(uint64_t)(p_ >> {bits})')} uint64_t o_ = (p_ >> {bits}) != 0; {flags('FK_MUL', '0', 'o_', '(uint64_t)p_', n)} }}")
+    if mn in ("bsf", "bsr"):                 # a zero source sets ZF and leaves the destination
+        d, s_ = o
+        n = d.size
+        idx = "__builtin_ctzll(v_)" if mn == "bsf" else "(63 - __builtin_clzll(v_))"
+        return (f"{{ uint64_t v_ = {read(s_)} & {MASK[n]}; if (v_) {{ {write(d, idx)} }} "
+                f"fk = FK_RAW; fb = v_ == 0; }}")
+    if mn in ("tzcnt", "lzcnt", "popcnt"):
+        d, s_ = o
+        n = d.size
+        bits = n * 8
+        expr = {"tzcnt": f"v_ ? (uint64_t)__builtin_ctzll(v_) : {bits}",
+                "lzcnt": f"v_ ? (uint64_t)(__builtin_clzll(v_) - {64 - bits}) : {bits}",
+                "popcnt": "(uint64_t)__builtin_popcountll(v_)"}[mn]
+        cf = "0" if mn == "popcnt" else ("(v_ == 0)" if mn == "tzcnt" else "(v_ == 0)")
+        zf = "(v_ == 0)" if mn == "popcnt" else "(r_ == 0)"
+        return (f"{{ uint64_t v_ = {read(s_)} & {MASK[n]}, r_ = {expr}; {write(d, 'r_')} "
+                f"fk = FK_RAW; fb = {zf} | ({cf} << 2); }}")
+    if mn in ("shld", "shrd"):
+        d, s_, c_ = o
+        n = d.size
+        bits = n * 8
+        cnt = str(c_.value) if c_.kind == "imm" else read(c_, 1)
+        if mn == "shld":
+            expr = f"(a_ << k_) | (b_ >> ({bits} - k_))"
+            return (f"{{ uint64_t k_ = ({cnt}) & {63 if bits == 64 else 31}, a_ = {read(d)}, b_ = {read(s_)} & {MASK[n]}; "
+                    f"if (k_) {{ uint64_t r_ = ({expr}) & {MASK[n]}; {write(d, 'r_')} {flags('FK_SHL', 'a_', 'k_', 'r_', n)} }}{zero_count(d)} }}")
+        expr = f"(a_ >> k_) | (b_ << ({bits} - k_))"
+        return (f"{{ uint64_t k_ = ({cnt}) & {63 if bits == 64 else 31}, a_ = {read(d)} & {MASK[n]}, b_ = {read(s_)}; "
+                f"if (k_) {{ uint64_t r_ = ({expr}) & {MASK[n]}; {write(d, 'r_')} uint64_t c_ = (a_ >> (k_ - 1)) & 1; "
+                f"{flags('FK_CF', 'a_', 'c_', 'r_', n)} }}{zero_count(d)} }}")
     if mn in ("bts", "btr", "btc"):
         d, s_ = o
         if d.kind == "mem" and s_.kind != "imm":
