@@ -70,6 +70,16 @@ static void bind_one(x_image *img, uint64_t addr, const char *sym, int64_t adden
     uint64_t *slot = (uint64_t *)(uintptr_t)(img->base + addr);
     if (weak) return;                        // keep the image's own definition
     void *p = dlsym(RTLD_DEFAULT, sym[0] == '_' ? sym + 1 : sym);
+    const char *dollar = strchr(sym, '$');
+    if (!p && dollar) {                      // x86's variants (stat$INODE64, fopen$UNIX2003, ...): arm64
+        char plain[256];                     // has only the modern ones, by the plain name, with the
+        size_t n = (size_t)(dollar - sym);   // same layouts ($INODE64's stat and dirent)
+        if (n < sizeof plain) {
+            memcpy(plain, sym, n);
+            plain[n] = 0;
+            p = dlsym(RTLD_DEFAULT, plain[0] == '_' ? plain + 1 : plain);
+        }
+    }
     if (p && !x_is_native_code(p)) { *slot = (uint64_t)(uintptr_t)p + addend; return; }
     if (!p) (*unresolved)++;
     *slot = import_marker(sym, p) + addend;  // a function, or missing (its thunk says so if called)

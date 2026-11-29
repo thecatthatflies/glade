@@ -138,7 +138,7 @@ static inline uint64_t rt_rdtsc(void) {
 // ---- lazy flags -----------------------------------------------------------------------------
 // The lifter records the last flag-setting operation in locals (kind, operands, result, size);
 // clang folds the kind away, so `cmp a, b` + `jb` ends up as a plain `a < b`.
-// FK_RAW: flags given directly in b (bit 0 ZF, 1 PF, 2 CF; SF = OF = 0), as comiss sets them.
+// FK_RAW: flags given directly in b (bit 0 ZF, 1 PF, 2 CF, 3 SF; OF = 0), as comiss and sahf set them.
 enum { FK_ADD, FK_SUB, FK_LOGIC, FK_INC, FK_DEC, FK_SHL, FK_SHR, FK_SAR, FK_NEG, FK_MUL, FK_CF, FK_RAW };
 
 static inline uint64_t fmask(int sz) { return sz == 8 ? ~0ull : (1ull << (sz * 8)) - 1; }
@@ -150,8 +150,8 @@ static inline int f_zf(int k, uint64_t a, uint64_t b, uint64_t r, int sz) {
     return (r & fmask(sz)) == 0;
 }
 static inline int f_sf(int k, uint64_t a, uint64_t b, uint64_t r, int sz) {
-    (void)a; (void)b;
-    if (k == FK_RAW) return 0;
+    (void)a;
+    if (k == FK_RAW) return (int)((b >> 3) & 1);
     return fsign(r, sz);
 }
 // For INC/DEC (which keep CF) the lifter passes the carry to keep in b.

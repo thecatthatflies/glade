@@ -320,6 +320,8 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
         return ("r0_ = (r0_ & ~0xff00ull) | ((uint64_t)((f_sf(fk, fa, fb, fr, fsz) << 7) | (f_zf(fk, fa, fb, fr, fsz) << 6) | "
                 "(f_af(fk, fa, fb, fr, fsz) << 4) | "
                 "(f_pf(fk, fa, fb, fr, fsz) << 2) | 2 | f_cf(fk, fa, fb, fr, fsz)) << 8);")
+    if mn == "sahf":                          # SF ZF AF PF CF from ah (AF isn't kept)
+        return "{ uint64_t h_ = r0_ >> 8; fk = FK_RAW; fb = ((h_ >> 6) & 1) | (((h_ >> 2) & 1) << 1) | ((h_ & 1) << 2) | (((h_ >> 7) & 1) << 3); }"
     if mn == "cpuid":
         return "{ uint32_t o_[4]; rt_cpuid((uint32_t)r0_, (uint32_t)r1_, o_); r0_ = o_[0]; r3_ = o_[1]; r1_ = o_[2]; r2_ = o_[3]; }"
     if mn == "xgetbv":                        # arm64 reports no OSXSAVE, so no extended state
