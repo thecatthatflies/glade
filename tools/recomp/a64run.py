@@ -84,10 +84,14 @@ def main():
                 cc(table)
                 objs += sorted(glob.glob(os.path.join(odir, "*.o"))) + [table[1]]
                 print(f"linking {run}", flush=True)
+        gx = sorted(glob.glob(os.path.join(OUT, "gx", "*.o")))   # GameAssembly.dll's leaf functions (peextra.py)
+        if gx:
+            objs += gx
+            print(f"linking {len(gx)} objects of leaf functions", flush=True)
         # A big main thread stack: the main guest stack lives on it (host.c).
         link += ["-Wl,-stack_size,0x20000000"]
     weak = [f"-Wl,-U,_{n}_{k}" for n in ("extra", "extra2", "extra3", "extra4") for k in ("table", "count")]   # tables a64extra.py may add
-    weak += [f"-Wl,-U,_{n}_lifted_{k}" for n in ("b", "g") for k in ("table", "count")]
+    weak += [f"-Wl,-U,_{n}_lifted_{k}" for n in ("b", "g", "gx") for k in ("table", "count")]
     subprocess.run(["clang", "-arch", "arm64", *objs, "-lobjc", "-framework", "Foundation", *weak, *link, "-o", exe], check=True)
     if a.host:
         print(f"built {os.path.normpath(exe)}")

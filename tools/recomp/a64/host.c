@@ -19,6 +19,8 @@ extern const lifted_entry b_lifted_table[] __attribute__((weak));   // the bridg
 extern const unsigned b_lifted_count __attribute__((weak));
 extern const lifted_entry g_lifted_table[] __attribute__((weak));   // GameAssembly.dll's (absolute addresses)
 extern const unsigned g_lifted_count __attribute__((weak));
+extern const lifted_entry gx_lifted_table[] __attribute__((weak));  // its leaf functions (no .pdata: peextra.py)
+extern const unsigned gx_lifted_count __attribute__((weak));
 void (*a64_bridge_open)(void);               // thunk.c calls it on the first dlopen of the bridge
 // More tables for the same image, if linked (tools/recomp/a64extra.py).
 #define MORE(n) extern const lifted_entry n##_table[] __attribute__((weak)); extern const unsigned n##_count __attribute__((weak));
@@ -68,6 +70,7 @@ static uint64_t pe_preferred;
 static void pe_mapped(uint64_t base) {
     ga_slide = base - pe_preferred;
     if (g_lifted_table) rt_add_image(ga_slide, g_lifted_table, g_lifted_count, NULL);
+    if (gx_lifted_table) rt_add_image(ga_slide, gx_lifted_table, gx_lifted_count, NULL);
     fprintf(stderr, "[host] GameAssembly.dll at %#llx (slide %#llx)\n", (unsigned long long)base, (unsigned long long)ga_slide);
 }
 static void find_pe(const char *macos_dir) {

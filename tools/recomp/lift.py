@@ -1035,6 +1035,17 @@ def split_ops(ops):
 
 # ---- functions -----------------------------------------------------------------------------
 LINE = re.compile(r"^\s*([0-9a-f]+):\s+(\S+)\s*(.*)$")
+BRANCH = re.compile(r"^(j[a-z]+|call|ret)\b\s*(.*)$")
+
+
+def unprefix(mn, ops):
+    """MPX's bnd prefix (f2 on a branch: MSVC's /guard and CRT code) changes nothing without MPX;
+    objdump shows it as `repne` before the branch."""
+    if mn in ("repne", "bnd"):
+        m = BRANCH.match(ops)
+        if m:
+            return m.group(1), m.group(2).strip()
+    return mn, ops
 
 
 def disassemble(dll, start, end):
@@ -1046,7 +1057,7 @@ def disassemble(dll, start, end):
         if m:
             ops = m.group(3).split("#")[0]
             ops = re.sub(r"\s*<[^>]*>", "", ops).strip()
-            insns.append((int(m.group(1), 16), m.group(2), ops))
+            insns.append((int(m.group(1), 16), *unprefix(m.group(2), ops)))
     return insns
 
 
@@ -1061,7 +1072,7 @@ def disassemble_all(dll, pe, sections=(".text", "il2cpp")):
                 m = LINE.match(line)
                 if m:
                     ops = re.sub(r"\s*<[^>]*>", "", m.group(3).split("#")[0]).strip()
-                    yield int(m.group(1), 16), m.group(2), ops
+                    yield (int(m.group(1), 16), *unprefix(m.group(2), ops))
 
 
 def disassemble_range(path, start, end):
@@ -1073,7 +1084,7 @@ def disassemble_range(path, start, end):
             m = LINE.match(line)
             if m:
                 ops = re.sub(r"\s*<[^>]*>", "", m.group(3).split("#")[0]).strip()
-                yield int(m.group(1), 16), m.group(2), ops
+                yield (int(m.group(1), 16), *unprefix(m.group(2), ops))
 
 
 PADDING = ("int3", "nop", "data16")
