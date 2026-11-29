@@ -158,7 +158,7 @@ def main():
         sys.exit(r.returncode)
     # Lifted C on arm64: exact float semantics, so no fused multiply-adds.
     exe64 = os.path.join(OUT, "insn_test_arm64")
-    subprocess.run(["clang", "-arch", "arm64", "-O1", "-w", "-ffp-contract=off", f"-I{rt}", src,
+    subprocess.run(["clang", "-arch", "arm64", "-O1", "-w", "-ffp-contract=off", "-DRT_TSO", f"-I{rt}", src,
                     os.path.join(rt, "insn_main.c"), os.path.join(rt, "rt_arm64.c"), "-o", exe64], check=True)
     print("arm64:", flush=True)
     env.pop("INSN_RECORD")

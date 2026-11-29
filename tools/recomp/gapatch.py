@@ -106,7 +106,7 @@ def main():
 
     def cc(src):
         out = os.path.join(a.obj, os.path.basename(src) + ".o")
-        args = ["-arch", "arm64", "-w", "-ffp-contract=off", f"-I{rt}", "-c", src, "-o", out]
+        args = ["-arch", "arm64", "-w", "-ffp-contract=off", "-DRT_TSO", f"-I{rt}", "-c", src, "-o", out]
         try:
             subprocess.run(["nice", "-n", "5", "clang", "-O1", *args], check=True, timeout=600)
         except subprocess.TimeoutExpired:

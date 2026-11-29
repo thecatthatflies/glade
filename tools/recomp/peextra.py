@@ -162,7 +162,7 @@ def main():
     rt = os.path.join(HERE, "rt")
 
     def cc(src):                                      # -O1, or -O0 where a giant function stalls it
-        args = ["-arch", "arm64", "-w", "-ffp-contract=off", f"-I{rt}", "-c", src, "-o", src + ".o"]
+        args = ["-arch", "arm64", "-w", "-ffp-contract=off", "-DRT_TSO", f"-I{rt}", "-c", src, "-o", src + ".o"]
         try:
             subprocess.run(["nice", "-n", "5", "clang", "-O1", *args], check=True, timeout=300)
         except subprocess.TimeoutExpired:

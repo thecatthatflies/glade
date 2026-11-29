@@ -95,7 +95,7 @@ def main():
     if total <= LOCAL_LIMIT:
         rt = os.path.join(HERE, "rt")
         for src in files + [table]:
-            subprocess.run(["nice", "-n", "15", "clang", "-arch", "arm64", "-O1", "-w", "-ffp-contract=off", f"-I{rt}",
+            subprocess.run(["nice", "-n", "15", "clang", "-arch", "arm64", "-O1", "-w", "-ffp-contract=off", "-DRT_TSO", f"-I{rt}",
                             "-c", src, "-o", src + ".o"], check=True)
         print("compiled here")
 

@@ -22,7 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 SRC = os.path.join(ROOT, "build/recomp/unityrun")
 OUT = os.path.join(ROOT, "build/recomp/a64")
 UNITY = os.path.join(ROOT, "build/WotW-test.app/Contents/Frameworks/UnityPlayer.dylib")
-CFLAGS = ["-arch", "arm64", "-O1", "-w", "-ffp-contract=off", f"-I{os.path.join(HERE, 'rt')}", f"-I{os.path.join(HERE, 'a64')}"]
+CFLAGS = ["-arch", "arm64", "-O1", "-w", "-ffp-contract=off", "-DRT_TSO", f"-I{os.path.join(HERE, 'rt')}", f"-I{os.path.join(HERE, 'a64')}"]
 
 
 def symbol(name):
