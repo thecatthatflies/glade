@@ -132,6 +132,8 @@ def parse_operand(text, next_va):
         return Operand("reg", sz, reg=i, high=high)
     if re.fullmatch(r"xmm\d+", t):
         return Operand("xmm", 16, reg=int(t[3:]))
+    if re.fullmatch(r"mm[0-7]", t):          # MMX: the low half of locals x16_-x23_ (no MMX value
+        return Operand("xmm", 8, reg=16 + int(t[2:]), mmx=True)   # lives across a call, by the ABI)
     if re.fullmatch(r"-?0x[0-9a-f]+|-?\d+", t):
         return Operand("imm", 0, value=int(t, 0))
     m = MEM.match(t)
@@ -433,7 +435,7 @@ def xget(op, scalar=0):
     if op.kind == "xmm":
         return f"x{op.reg}_"
     if op.kind == "mem":
-        n = scalar or 16
+        n = scalar or (8 if getattr(op, "mmx8", False) else 16)
         return f"LDX({op.addr}, {n})"
     if op.kind == "reg":                     # movd/movq/cvtsi2ss from a gpr
         return f"XQ({read(op)})"
@@ -455,6 +457,15 @@ BITWISE = {"xorps": "^", "xorpd": "^", "pxor": "^", "andps": "&", "andpd": "&", 
 
 
 def lift_vector(mn, o):
+    if mn == "emms":
+        return ""
+    if any(getattr(x, "mmx", False) for x in o):
+        for x in o:
+            if x.kind == "mem":
+                x.mmx8 = True
+        v = lift_mmx(mn, o)
+        if v is not None:
+            return v
     if mn in ("movaps", "movups", "movapd", "movupd", "movdqa", "movdqu"):
         d, s_ = o
         return xset(d, xget(s_))
@@ -661,6 +672,9 @@ def lift_vector_more(mn, o):
     v = lift_vector_extra(mn, o)
     if v is not None:
         return v
+    v = lift_vector_sat(mn, o)
+    if v is not None:
+        return v
     if mn == "stmxcsr":
         (d,) = o
         return f"ST32({d.addr}, rt_stmxcsr());"
@@ -744,6 +758,77 @@ def lift_vector_extra(mn, o):
         return (f"{{ xmm_t a_ = x{d.reg}_, b_ = {xget(s_)}; for (int i_ = 0; i_ < 8; i_++) {{ "
                 f"int v_ = a_.b[2 * i_] * b_.c[2 * i_] + a_.b[2 * i_ + 1] * b_.c[2 * i_ + 1]; "
                 f"x{d.reg}_.h[i_] = (int16_t)(v_ > 32767 ? 32767 : v_ < -32768 ? -32768 : v_); }} }}")
+    return None
+
+
+def lift_mmx(mn, o):
+    """MMX operations whose result isn't the low half of the SSE one (the rest are)."""
+    m = re.fullmatch(r"punpckh(bw|wd|dq)", mn)
+    if m:                                    # the high halves of 8 bytes
+        lane, _, n = LANES[{"bw": "b", "wd": "w", "dq": "d"}[m.group(1)]]
+        n //= 2
+        d, s_ = o
+        sets = " ".join(f"x{d.reg}_.{lane}[{2 * i}] = a_.{lane}[{n // 2 + i}]; x{d.reg}_.{lane}[{2 * i + 1}] = b_.{lane}[{n // 2 + i}];"
+                        for i in range(n // 2))
+        return f"{{ xmm_t a_ = x{d.reg}_, b_ = {xget(s_)}; {sets} }}"
+    if mn in ("packuswb", "packsswb", "packssdw"):
+        d, s_ = o
+        src, n = ("h", 4) if mn != "packssdw" else ("i", 2)
+        dl, sat = {"packuswb": ("b", "SAT_U8"), "packsswb": ("c", "SAT_S8"), "packssdw": ("h", "SAT_S16")}[mn]
+        sets = " ".join(f"x{d.reg}_.{dl}[{i}] = {sat}(a_.{src}[{i}]); x{d.reg}_.{dl}[{n + i}] = {sat}(b_.{src}[{i}]);" for i in range(n))
+        return f"{{ xmm_t a_ = x{d.reg}_, b_ = {xget(s_)}; {sets} x{d.reg}_.q[1] = 0; }}"
+    if mn == "psadbw":
+        d, s_ = o
+        return (f"{{ xmm_t b_ = {xget(s_)}; uint64_t t_ = 0; for (int i_ = 0; i_ < 8; i_++) "
+                f"t_ += x{d.reg}_.b[i_] > b_.b[i_] ? x{d.reg}_.b[i_] - b_.b[i_] : b_.b[i_] - x{d.reg}_.b[i_]; x{d.reg}_.q[0] = t_; }}")
+    if mn == "movdq2q":
+        d, s_ = o
+        return f"x{d.reg}_.q[0] = x{s_.reg}_.q[0];"
+    if mn == "movq2dq":
+        d, s_ = o
+        return f"x{d.reg}_ = XQ(x{s_.reg}_.q[0]);"
+    if mn == "pshufw":
+        d, s_, imm = o
+        k = imm.value
+        return "{ xmm_t a_ = " + xget(s_) + "; " + " ".join(f"x{d.reg}_.w[{i}] = a_.w[{(k >> (2 * i)) & 3}];" for i in range(4)) + " }"
+    return None
+
+
+# Saturating packed adds and subtracts: lane view, C type of the wide sum, saturation.
+PSAT = {"paddsb": ("c", "SAT_S8", "+"), "paddsw": ("h", "SAT_S16", "+"), "psubsb": ("c", "SAT_S8", "-"), "psubsw": ("h", "SAT_S16", "-"),
+        "paddusb": ("b", "SAT_U8", "+"), "paddusw": ("w", "SAT_U16", "+"), "psubusb": ("b", "SAT_U8", "-"), "psubusw": ("w", "SAT_U16", "-")}
+
+
+def lift_vector_sat(mn, o):
+    if mn in PSAT:
+        lane, sat, op = PSAT[mn]
+        n = 16 if lane in "bc" else 8
+        d, s_ = o
+        return (f"{{ xmm_t b_ = {xget(s_)}; for (int i_ = 0; i_ < {n}; i_++) "
+                f"x{d.reg}_.{lane}[i_] = {sat}((int32_t)x{d.reg}_.{lane}[i_] {op} (int32_t)b_.{lane}[i_]); }}")
+    if mn == "pmaddwd":
+        d, s_ = o
+        return (f"{{ xmm_t a_ = x{d.reg}_, b_ = {xget(s_)}; for (int i_ = 0; i_ < 4; i_++) "
+                f"x{d.reg}_.u[i_] = (uint32_t)((int32_t)a_.h[2 * i_] * b_.h[2 * i_] + (int32_t)a_.h[2 * i_ + 1] * b_.h[2 * i_ + 1]); }}")
+    if mn in ("packuswb", "packsswb", "packssdw"):
+        d, s_ = o
+        src, n = ("h", 8) if mn != "packssdw" else ("i", 4)
+        dl, sat = {"packuswb": ("b", "SAT_U8"), "packsswb": ("c", "SAT_S8"), "packssdw": ("h", "SAT_S16")}[mn]
+        return (f"{{ xmm_t a_ = x{d.reg}_, b_ = {xget(s_)}; for (int i_ = 0; i_ < {n}; i_++) {{ "
+                f"x{d.reg}_.{dl}[i_] = {sat}(a_.{src}[i_]); x{d.reg}_.{dl}[{n} + i_] = {sat}(b_.{src}[i_]); }} }}")
+    if mn == "psadbw":
+        d, s_ = o
+        return (f"{{ xmm_t b_ = {xget(s_)}; for (int h_ = 0; h_ < 2; h_++) {{ uint64_t t_ = 0; for (int i_ = 0; i_ < 8; i_++) {{ "
+                f"int a1_ = x{d.reg}_.b[8 * h_ + i_], b1_ = b_.b[8 * h_ + i_]; t_ += a1_ > b1_ ? a1_ - b1_ : b1_ - a1_; }} "
+                f"x{d.reg}_.q[h_] = t_; }} }}")
+    m = re.fullmatch(r"p(avg|min|max)(ub|uw|sw|b|w)", mn)
+    if m and (m.group(1) == "avg" and m.group(2) in ("b", "w") or m.group(1) != "avg" and m.group(2) in ("ub", "sw")):
+        kind, k = m.groups()
+        lane, n = {"b": ("b", 16), "w": ("w", 8), "ub": ("b", 16), "sw": ("h", 8)}[k]
+        d, s_ = o
+        e = {"avg": "(a_ + b1_ + 1) >> 1", "min": "a_ < b1_ ? a_ : b1_", "max": "a_ > b1_ ? a_ : b1_"}[kind]
+        return (f"{{ xmm_t b_ = {xget(s_)}; for (int i_ = 0; i_ < {n}; i_++) {{ int32_t a_ = x{d.reg}_.{lane}[i_], b1_ = b_.{lane}[i_]; "
+                f"x{d.reg}_.{lane}[i_] = {e}; }} }}")
     return None
 
 # ---- atomics, divide, multiply, bit tests -------------------------------------------------
@@ -1129,6 +1214,7 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
             + (f"  const uint64_t S_ = {slide};\n" if slide else "") +
             f"  uint64_t {regs};\n"
             f"  xmm_t {', '.join(f'x{i}_' for i in range(16))}; {xmm};\n"
+            + (f"  xmm_t {', '.join(f'x{i}_ = {{{{0}}}}' for i in range(16, 24))};\n" if any(f"x{i}_" in b for b in body for i in range(16, 24)) else "") +
             f"  int fk = FK_LOGIC, fsz = 8; uint64_t fa = 0, fb = 0, fr = 0;\n"
             + "\n".join(body) +
             f"\nout:\n  {store}\n  (void)fk; (void)fsz; (void)fa; (void)fb; (void)fr;\n}}\n")

@@ -75,6 +75,12 @@ static inline uint64_t rt_gs_base(void) { uint64_t v; __asm__("mrs %0, tpidrro_e
 uint64_t rt_gs_base(void);                   // rt.c
 #endif
 
+// Saturation for packed integer arithmetic.
+#define SAT_S8(v)  ((int8_t)((v) > 127 ? 127 : (v) < -128 ? -128 : (v)))
+#define SAT_U8(v)  ((uint8_t)((v) > 255 ? 255 : (v) < 0 ? 0 : (v)))
+#define SAT_S16(v) ((int16_t)((v) > 32767 ? 32767 : (v) < -32768 ? -32768 : (v)))
+#define SAT_U16(v) ((uint16_t)((v) > 65535 ? 65535 : (v) < 0 ? 0 : (v)))
+
 // ---- memory -------------------------------------------------------------------------------
 #define LD8(a)  (*(const uint8_t *)(uintptr_t)(a))
 #define LD16(a) ({ uint16_t _v; memcpy(&_v, (const void *)(uintptr_t)(a), 2); _v; })

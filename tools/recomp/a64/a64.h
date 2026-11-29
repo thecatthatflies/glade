@@ -10,6 +10,7 @@ typedef struct {
     uint64_t seg_addr[16];                   // vmaddr of each segment, by index
 } x_image;
 int x_load(const char *path, x_image *img);
+int x_is_native_code(const void *p);       // in an executable segment of a loaded image
 
 enum { IMP_GENERIC, IMP_VARIADIC, IMP_VALIST, IMP_MISSING };
 typedef struct {

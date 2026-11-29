@@ -43,11 +43,7 @@ static void unsupported(const x_import *im, const char *why) {
 
 static const int int_regs[6] = {RDI, RSI, RDX, RCX, R8, R9};
 
-static void call_import(cpu_t *c, x_import *im) {
-    im->calls++;
-    if (im->kind == IMP_MISSING) unsupported(im, "no native function of that name");
-    if (im->kind == IMP_VALIST) unsupported(im, "takes a va_list");
-    if (im->kind == IMP_VARIADIC) unsupported(im, "variadic");
+static void call_generic(cpu_t *c, void *fn) {
     a64_regs in, out;
     memset(&in, 0, sizeof in);
     for (int i = 0; i < 6; i++) in.x[i] = c->gpr[int_regs[i]];
@@ -55,12 +51,20 @@ static void call_import(cpu_t *c, x_import *im) {
     in.x[6] = LD64(sp + 8);
     in.x[7] = LD64(sp + 16);
     for (int i = 0; i < 8; i++) memcpy(in.v[i], c->xmm[i], 16);
-    a64_call(&in, im->fn, &out);
+    a64_call(&in, fn, &out);
     c->gpr[RAX] = out.x[0];
     c->gpr[RDX] = out.x[1];
     memcpy(c->xmm[0], out.v[0], 16);
     memcpy(c->xmm[1], out.v[1], 16);
     c->gpr[RSP] = sp + 8;                    // the callee's ret
+}
+
+static void call_import(cpu_t *c, x_import *im) {
+    im->calls++;
+    if (im->kind == IMP_MISSING) unsupported(im, "no native function of that name");
+    if (im->kind == IMP_VALIST) unsupported(im, "takes a va_list");
+    if (im->kind == IMP_VARIADIC) unsupported(im, "variadic");
+    call_generic(c, im->fn);
 }
 
 void a64_native_call(cpu_t *c, uint64_t target) {
@@ -84,6 +88,12 @@ void a64_native_call(cpu_t *c, uint64_t target) {
             }
         }
         break;
+    }
+    // A native function reached through a pointer (dlsym, a callback table of our own code):
+    // called as a C function with the generic register mapping.
+    if (x_is_native_code((const void *)(uintptr_t)target)) {
+        call_generic(c, (void *)(uintptr_t)target);
+        return;
     }
     const x_image *im = a64_main_image;
     if (im && target - im->base < im->size)

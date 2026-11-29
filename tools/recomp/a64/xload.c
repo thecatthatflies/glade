@@ -34,7 +34,7 @@ static int64_t sleb(const uint8_t **p) {
 }
 
 // Is p native code? It is if it lies in an executable segment of the image that holds it.
-static int is_code(const void *p) {
+int x_is_native_code(const void *p) {
     Dl_info di;
     if (!dladdr(p, &di) || !di.dli_fbase) return 0;
     const struct mach_header_64 *mh = di.dli_fbase;
@@ -70,7 +70,7 @@ static void bind_one(x_image *img, uint64_t addr, const char *sym, int64_t adden
     uint64_t *slot = (uint64_t *)(uintptr_t)(img->base + addr);
     if (weak) return;                        // keep the image's own definition
     void *p = dlsym(RTLD_DEFAULT, sym[0] == '_' ? sym + 1 : sym);
-    if (p && !is_code(p)) { *slot = (uint64_t)(uintptr_t)p + addend; return; }
+    if (p && !x_is_native_code(p)) { *slot = (uint64_t)(uintptr_t)p + addend; return; }
     if (!p) (*unresolved)++;
     *slot = import_marker(sym, p) + addend;  // a function, or missing (its thunk says so if called)
 }
