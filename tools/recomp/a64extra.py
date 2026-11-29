@@ -46,6 +46,8 @@ def main():
     for t in a.have:
         have |= {int(x, 16) for x in re.findall(r"\{0x([0-9a-f]+)ull, " + a.prefix + "_", open(t).read())}
     m = macho.MachO(a.image)
+    import unityrun
+    unityrun.setjmp_resume_points(a.image, m.functions())   # longjmp resumes after setjmp
     if a.skip:
         out_ = subprocess.run(["nm", a.image], capture_output=True, text=True).stdout
         syms = {ln.split()[-1]: int(ln.split()[0], 16) for ln in out_.splitlines() if len(ln.split()) == 3}

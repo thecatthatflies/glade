@@ -258,6 +258,12 @@ static void call_valist(cpu_t *c, x_import *im) {
 // addresses; the image list has them after the native images.
 #define X86_HANDLE ((uint64_t)0x7838365f696d67ull)   // "x86_img"
 static int call_dyld(cpu_t *c, x_import *im) {
+    // Image-load callbacks (Unity's crash reporter tracks the loaded images): not registered.
+    // They'd be told about native arm64 images, and the reporter can't report on lifted code.
+    if (!strcmp(im->name, "__dyld_register_func_for_add_image") || !strcmp(im->name, "__dyld_register_func_for_remove_image")) {
+        c->gpr[RSP] += 8;
+        return 1;
+    }
     const char *n = im->name;
     uint64_t a0 = c->gpr[RDI], a1 = c->gpr[RSI];
     uint64_t r;
@@ -373,6 +379,26 @@ static void call_import(cpu_t *c, x_import *im) {
     // return, keeping rax.
     if (!strcmp(im->name, "____chkstk_darwin")) { c->gpr[RSP] += 8; return; }
     if (a64_unwind_import(c, im->name)) return;
+    // setjmp/longjmp from lifted code: setjmp records the x86 callee-saved registers, rsp after
+    // its return and the return address in the (guest's, large enough) jmp_buf; longjmp resumes
+    // there, as an exception does: the lifted function has the return address as a resume point
+    // (unityrun.py's setjmp_resume_points).
+    if (!strcmp(im->name, "_setjmp") || !strcmp(im->name, "__setjmp")) {
+        uint64_t *jb = (uint64_t *)(uintptr_t)c->gpr[RDI], sp = c->gpr[RSP];
+        jb[0] = c->gpr[RBX], jb[1] = c->gpr[RBP], jb[2] = c->gpr[R12], jb[3] = c->gpr[R13];
+        jb[4] = c->gpr[R14], jb[5] = c->gpr[R15], jb[6] = sp + 8, jb[7] = LD64(sp);
+        c->gpr[RAX] = 0;
+        c->gpr[RSP] = sp + 8;
+        return;
+    }
+    if (!strcmp(im->name, "_longjmp") || !strcmp(im->name, "__longjmp")) {
+        const uint64_t *jb = (const uint64_t *)(uintptr_t)c->gpr[RDI];
+        cpu_t ctx = *c;
+        ctx.gpr[RBX] = jb[0], ctx.gpr[RBP] = jb[1], ctx.gpr[R12] = jb[2], ctx.gpr[R13] = jb[3];
+        ctx.gpr[R14] = jb[4], ctx.gpr[R15] = jb[5], ctx.gpr[RSP] = jb[6];
+        ctx.gpr[RAX] = (uint32_t)c->gpr[RSI] ? (uint32_t)c->gpr[RSI] : 1;
+        rt_resume(&ctx, jb[7]);
+    }
     // A signal handler in an x86 image would get an arm64 ucontext where it reads an x86 one (the
     // bridge turns faults into SEH exceptions from mcontext's registers; Unity's crash reporter
     // records the thread): not supported yet, so such handlers aren't installed and a fault or

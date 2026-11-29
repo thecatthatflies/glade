@@ -75,6 +75,24 @@ def leaf_functions(dll, pe):
     return [(s, e if e is not None else s + 16) for s, e in out]
 
 
+def pointed_entries(pe, known):
+    """Code addresses (in .text or il2cpp) stored in the DLL's data (vtables, IL2CPP's method pointer tables) that start
+    no known function: functions too, such as a getter placed right after another function's
+    jump table, which a linear sweep decodes as part of the table."""
+    import struct
+    code = [(pe.base + rva, pe.base + rva + vs) for name, rva, vs, _, _ in pe.secs if name in (".text", "il2cpp")]
+    out = set()
+    for name, rva, vs, off, rs in pe.secs:
+        if name not in (".rdata", ".data"):
+            continue
+        blob = pe.d[off:off + min(vs, rs)]
+        for k in range(0, len(blob) - 7, 8):
+            v = struct.unpack_from("<Q", blob, k)[0]
+            if v not in known and any(lo <= v < hi for lo, hi in code):
+                out.add(v)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dll", nargs="?", default=os.path.join(ROOT, "build/WotW-test.app/Contents/Frameworks/GameAssembly.dll"))
@@ -99,6 +117,16 @@ def main():
     missing = sorted((pe.base + s, pe.base + e) for s, e in pe.funcs if pe.base + s in entries and pe.base + s not in have)
     print(f"{len(leaves)} leaf functions, {len(missing)} .pdata functions missing from the main build", flush=True)
     entries.update(s for s, _ in leaves)                 # entered like any function, though not in .pdata
+    import bisect
+    known = have | {pe.base + s for s, _ in pe.funcs} | {s for s, _ in leaves}
+    starts = sorted(known)
+    pointed = []
+    for v in sorted(pointed_entries(pe, known)):
+        i = bisect.bisect_right(starts, v)
+        pointed.append((v, starts[i] if i < len(starts) else v + 64))
+    entries.update(v for v, _ in pointed)
+    leaves = leaves + pointed
+    print(f"{len(pointed)} more entries pointed to from data", flush=True)
     codes, done, failed = [], [], 0
     for s, e in sorted(leaves + missing):
         try:

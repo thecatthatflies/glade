@@ -74,6 +74,34 @@ def moon_patched(path):
     return out
 
 
+def setjmp_resume_points(path, funcs):
+    """setjmp returns a second time when longjmp is called: the address after each call to the
+    image's setjmp stub is a resume point of its function (the arm64 runtime's longjmp resumes
+    there, as for an exception). Recorded in lift.RESUME; returns how many."""
+    import bisect
+    out = subprocess.run(["otool", "-arch", "x86_64", "-Iv", path], capture_output=True, text=True).stdout
+    stubs = {int(ln.split()[0], 16) for ln in out.splitlines()
+             if ln.split()[-1:] in (["_setjmp"], ["__setjmp"], ["_sigsetjmp"]) and ln.startswith("0x")}
+    starts = sorted(s for s, _ in funcs)
+    n = 0
+    dis = subprocess.run(["objdump", "-d", "--no-show-raw-insn", "-M", "intel", path], capture_output=True, text=True).stdout
+    prev = None
+    for ln in dis.splitlines():
+        m = re.match(r"^\s*([0-9a-f]+):\s+(\S+)\s*(.*)$", ln)
+        if not m:
+            continue
+        va = int(m.group(1), 16)
+        if prev is not None:
+            i = bisect.bisect_right(starts, prev) - 1
+            lift.RESUME.setdefault(starts[i], set()).add(va)
+            n += 1
+            prev = None
+        t = re.match(r"0x([0-9a-f]+)", m.group(3)) if m.group(2) == "call" else None
+        if t and int(t.group(1), 16) in stubs:
+            prev = va
+    return n
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("image", nargs="?", default=os.path.join(ROOT, "build/WotW.app/Contents/Frameworks/UnityPlayer.dylib"))
@@ -110,6 +138,8 @@ def main():
         if i >= 0:
             insns[starts[i]].append((va, mn, ops))
 
+    if a.slide != "up_slide" or a.moon_patch:          # an arm64 build: longjmp resumes after setjmp
+        print(f"{setjmp_resume_points(m.path, m.functions())} setjmp continuations", flush=True)
     skip = {va for va, n in m.names.items() if n in a.skip}
     lifted, patch, chunk_files, f, size = [], [], [], None, 0
     for start, end in funcs:

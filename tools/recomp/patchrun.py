@@ -98,7 +98,46 @@ def find_resume_points(dll, pe, bounds):
                 break
             if not (pmn in ("add", "pop") or (pmn == "mov" and pops.startswith("rsp"))):
                 break
+    n += seh_jump_targets(pe, bounds)
     print(f"{n} catch continuations in {len(lift.RESUME)} functions", flush=True)
+
+
+def seh_jump_targets(pe, bounds):
+    """__try/__except continuations: a function whose language handler is __C_specific_handler
+    has a scope table of {begin, end, handler, jump target}; execution resumes at the jump target
+    after its filter accepts. That handler is told apart from the others by its data: a scope
+    table that fits the function, for every function using it."""
+    import struct
+    opt = struct.unpack_from("<I", pe.d, 0x3C)[0] + 24
+    rva, size = struct.unpack_from("<II", pe.d, opt + 112 + 8 * 3)
+    users = {}
+    for i in range(size // 12):
+        b, e, u = struct.unpack_from("<III", pe.d, pe.rva_to_off(rva) + 12 * i)
+        off = pe.rva_to_off(u & ~1)
+        if (pe.d[off] >> 3) & 3:
+            hoff = off + 4 + ((pe.d[off + 2] + 1) & ~1) * 2
+            users.setdefault(struct.unpack_from("<I", pe.d, hoff)[0], []).append((b, e, hoff + 4))
+    n = 0
+    for h, fns in users.items():
+        tables = []
+        for b, e, doff in fns:
+            cnt = struct.unpack_from("<I", pe.d, doff)[0]
+            if not 0 < cnt <= 64:
+                break
+            recs = [struct.unpack_from("<IIII", pe.d, doff + 4 + 16 * k) for k in range(cnt)]
+            start = pe.base + b
+            parent = max((s for s in bounds if s <= start), default=None)
+            if not all(r[0] < r[1] and (r[3] == 0 or r[3] > 1) for r in recs):
+                break
+            tables.append((start, recs))
+        else:
+            for start, recs in tables:
+                for r in recs:
+                    x = pe.base + r[3]
+                    if r[3] and start <= x < bounds.get(start, start):
+                        lift.RESUME.setdefault(start, set()).add(x)
+                        n += 1
+    return n
 
 
 def function_entries(pe):

@@ -46,6 +46,7 @@ def main():
         img = macho.MachO(moon)
         src, prefix, slide = os.path.join(ROOT, "build/recomp/unityrun"), "f", "up_slide"
         bounds = dict(img.functions())
+        print(f"{unityrun.setjmp_resume_points(moon, img.functions())} setjmp continuations", flush=True)
         if a.obj == ap.get_default("obj"):
             a.obj = os.path.join(ROOT, "build/recomp/a64/obj")
         lift.PREFIX[0], lift.GS[0], lift.SSSE3_ONLY[0] = prefix, "tsd", True
