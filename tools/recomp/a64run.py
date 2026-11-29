@@ -7,6 +7,7 @@ The chunk objects come from tools/recomp/cross/build.sh with TARGET=arm64-apple-
 machine: --remote user@host:dir fetches them), or are compiled here when missing.
 
 usage: tools/recomp/a64run.py [--remote HOST:OBJDIR] [--ssh "ssh options"] [--n N]
+       tools/recomp/a64run.py --host [--run PLAYER ARGS...]   the arm64 player (a64/host.c) in the test app
 out:   build/recomp/a64/ (generated from the game: git-ignored)
 """
 import argparse
@@ -70,10 +71,24 @@ def main():
         subprocess.run(["rsync", "-az", "-e", a.ssh, a.extra_remote.rstrip("/") + "/", xobj + "/"], check=True)
         cc((os.path.join(extra, "extra_table.c"), os.path.join(OUT, "extra_table.o")))
         objs += sorted(glob.glob(os.path.join(xobj, "*.o"))) + [os.path.join(OUT, "extra_table.o")]
+    link = []
     if a.host:
         exe = os.path.join(os.path.dirname(UNITY), "..", "MacOS", "UnityPlayer-arm64")
+        # The bridge (unityrun.py bridge/GameAssembly.dylib --prefix b --slide br_slide --out
+        # build/recomp/bridgerun) and GameAssembly.dll (patchrun.py --all --prefix g --slide ga_slide
+        # --out build/recomp/garun), when their arm64 objects are in build/recomp/a64/{bobj,gobj}.
+        for name, run in (("b", "bridgerun"), ("g", "garun")):
+            odir = os.path.join(OUT, f"{name}obj")
+            if glob.glob(os.path.join(odir, "*.o")):
+                table = (os.path.join(ROOT, "build/recomp", run, "lifted_table.c"), os.path.join(OUT, f"{name}_table.o"))
+                cc(table)
+                objs += sorted(glob.glob(os.path.join(odir, "*.o"))) + [table[1]]
+                print(f"linking {run}", flush=True)
+        # A big main thread stack: the main guest stack lives on it (host.c).
+        link += ["-Wl,-stack_size,0x20000000"]
     weak = [f"-Wl,-U,_{n}_{k}" for n in ("extra", "extra2", "extra3", "extra4") for k in ("table", "count")]   # tables a64extra.py may add
-    subprocess.run(["clang", "-arch", "arm64", *objs, "-lobjc", "-framework", "Foundation", *weak, "-o", exe], check=True)
+    weak += [f"-Wl,-U,_{n}_lifted_{k}" for n in ("b", "g") for k in ("table", "count")]
+    subprocess.run(["clang", "-arch", "arm64", *objs, "-lobjc", "-framework", "Foundation", *weak, *link, "-o", exe], check=True)
     if a.host:
         print(f"built {os.path.normpath(exe)}")
         if a.run is not None:
