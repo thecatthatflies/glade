@@ -1,0 +1,82 @@
+// Native code calling lifted code: a reverse trampoline (tramp.S) per target, handing out native
+// function pointers that enter the lifted function with the arguments moved from AAPCS64 into
+// System V registers. Each thread entering lifted code from native code gets a guest stack: the
+// one it is already using when native code called back from inside lifted code, else its own.
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+
+#include "a64.h"
+
+#define NTRAMP 8192
+#define GUEST_STACK (8u << 20)
+extern char a64_tramps[];
+
+typedef struct { uint64_t target; const char *what; } tramp_t;
+static tramp_t tramps[NTRAMP];
+static unsigned ntramps;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
+// The guest stack pointer of the innermost lifted code this thread left for native code (0: none).
+static pthread_key_t guest_sp_key, own_stack_key;   // own_stack: the top of this thread's own
+static pthread_once_t once = PTHREAD_ONCE_INIT;      // guest stack, made on its first entry
+static void make_key(void) { pthread_key_create(&guest_sp_key, NULL); pthread_key_create(&own_stack_key, NULL); }
+
+void a64_set_guest_sp(uint64_t sp) { pthread_once(&once, make_key); pthread_setspecific(guest_sp_key, (void *)(uintptr_t)sp); }
+uint64_t a64_guest_sp(void) { pthread_once(&once, make_key); return (uint64_t)(uintptr_t)pthread_getspecific(guest_sp_key); }
+
+void *a64_native_entry(uint64_t target, const char *what) {
+    pthread_mutex_lock(&lock);
+    for (unsigned i = 0; i < ntramps; i++)
+        if (tramps[i].target == target) { pthread_mutex_unlock(&lock); return a64_tramps + 8 * i; }
+    if (ntramps == NTRAMP) { fprintf(stderr, "[reverse] out of trampolines\n"); abort(); }
+    unsigned i = ntramps++;
+    tramps[i] = (tramp_t){target, what};
+    pthread_mutex_unlock(&lock);
+    return a64_tramps + 8 * i;
+}
+
+uint64_t a64_tramp_target(const void *p) {     // a trampoline's lifted target (0: not one)
+    uint64_t off = (uint64_t)((const char *)p - a64_tramps);
+    return off < 8ull * NTRAMP && !(off & 7) && off / 8 < ntramps ? tramps[off / 8].target : 0;
+}
+
+static const int int_regs[6] = {RDI, RSI, RDX, RCX, R8, R9};
+
+void a64_reverse(uint64_t i, a64_regs *r) {
+    const tramp_t *t = &tramps[i];
+    lifted_fn f = rt_lookup(t->target);
+    if (!f) { fprintf(stderr, "[reverse] %s: %#llx isn't lifted\n", t->what ? t->what : "callback", (unsigned long long)t->target); abort(); }
+    uint64_t outer = a64_guest_sp(), sp = outer;
+    if (!sp) {                               // not inside lifted code: this thread's own stack
+        sp = (uint64_t)(uintptr_t)pthread_getspecific(own_stack_key);
+        if (!sp) {
+            uint8_t *st = mmap(NULL, GUEST_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            sp = (uint64_t)(uintptr_t)st + GUEST_STACK;
+            pthread_setspecific(own_stack_key, (void *)(uintptr_t)sp);
+        }
+    }
+    sp = (sp - 256) & ~15ull;                // below whatever the interrupted code had (no red zone
+    cpu_t c;                                 // in lifted code, but stay clear anyway)
+    memset(&c, 0, sizeof c);
+    for (int k = 0; k < 6; k++) c.gpr[int_regs[k]] = r->x[k];
+    for (int k = 0; k < 8; k++) memcpy(c.xmm[k], r->v[k], 16);
+    // System V's 7th and 8th integer arguments are on the stack: x6, x7 (and AAPCS64's own
+    // stack arguments after them).
+    const uint64_t *caller_stack = (const uint64_t *)(uintptr_t)r->nstack;
+    sp -= 8 * 8;
+    ST64(sp, r->x[6]);
+    ST64(sp + 8, r->x[7]);
+    for (int k = 0; k < 6; k++) ST64(sp + 16 + 8 * k, caller_stack[k]);
+    sp -= 8;
+    ST64(sp, 0);                             // the return address
+    c.gpr[RSP] = sp;
+    f(&c);
+    a64_set_guest_sp(outer);
+    r->x[0] = c.gpr[RAX];
+    r->x[1] = c.gpr[RDX];
+    memcpy(r->v[0], c.xmm[0], 16);
+    memcpy(r->v[1], c.xmm[1], 16);
+}

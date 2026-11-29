@@ -8,6 +8,7 @@
 typedef struct {
     uint64_t base, size;                     // mapped at base + vmaddr: base is the slide
     uint64_t seg_addr[16];                   // vmaddr of each segment, by index
+    uint64_t text_lo, text_hi;               // its code (slid)
 } x_image;
 int x_load(const char *path, x_image *img);
 int x_is_native_code(const void *p);       // in an executable segment of a loaded image
@@ -40,3 +41,10 @@ int rt_add_image(uint64_t slide, const lifted_entry *t, unsigned count, const un
 // Calls from lifted code to addresses with no lifted function (rt_arm64.c's rt_native_call).
 void a64_native_call(cpu_t *c, uint64_t target);
 extern x_image *a64_main_image;              // for naming unlifted functions in errors
+
+// Native code calling lifted code (reverse.c, tramp.S): a native entry point for lifted target
+// (an address in the image, slid), made once per target.
+void *a64_native_entry(uint64_t target, const char *what);
+uint64_t a64_tramp_target(const void *p);    // a trampoline's target, 0 if p isn't one
+void a64_set_guest_sp(uint64_t sp);          // the guest stack native code was called from
+uint64_t a64_guest_sp(void);

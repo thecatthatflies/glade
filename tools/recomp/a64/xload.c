@@ -157,6 +157,10 @@ int x_load(const char *path, x_image *img) {
         if (lc->cmd == LC_SEGMENT_64) {
             const struct segment_command_64 *sg = (const void *)lc;
             if (sg->filesize) memcpy(base + sg->vmaddr, file + sg->fileoff, sg->filesize);
+            if (sg->initprot & VM_PROT_EXECUTE) {
+                img->text_lo = (uint64_t)(uintptr_t)base + sg->vmaddr;
+                img->text_hi = img->text_lo + sg->vmsize;
+            }
         }
     img->base = (uint64_t)(uintptr_t)base;
     img->size = top;
