@@ -70,6 +70,19 @@ def find_resume_points(dll, pe, bounds):
         recent.append((va, mn, ops))
         if len(recent) > 6:
             recent.pop(0)
+        # A funclet with several continuations: `lea rax, [rip + X]; jmp <its shared epilogue>`.
+        if mn == "jmp" and len(recent) >= 2 and recent[-2][1] == "lea" and recent[-2][2].startswith("rax, [rip"):
+            m = re.search(r"\[rip ([+-]) (0x[0-9a-f]+)\]", recent[-2][2])
+            t = re.match(r"0x([0-9a-f]+)$", ops)
+            if m and t:
+                x = va + int(m.group(2), 16) * (1 if m.group(1) == "+" else -1)
+                i = bisect.bisect_right(starts, x) - 1
+                j = bisect.bisect_right(starts, va) - 1
+                if (i >= 0 and starts[i] < x < bounds[starts[i]] and j >= 0 and i != j
+                        and starts[j] <= int(t.group(1), 16) < bounds[starts[j]]):
+                    lift.RESUME.setdefault(starts[i], set()).add(x)
+                    n += 1
+            continue
         if mn != "ret":
             continue
         for k in range(len(recent) - 2, -1, -1):

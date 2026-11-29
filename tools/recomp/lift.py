@@ -91,8 +91,8 @@ def find_switches_clang(insns, image, start, end):
             continue
         r = REGS[ops][0]
         ka, load = k - 1, None               # the add, maybe before a register restore or two
-        while ka > k - 3 and insns[ka][1] == "mov" and dest(insns[ka][2]) not in (r, None):
-            ka -= 1
+        while ka > k - 4 and insns[ka][1] in ("mov", "lea", "movzx", "movsxd", "xor") and dest(insns[ka][2]) not in (r, None):
+            ka -= 1                          # (setting up the case code's registers)
         add = insns[ka]
         if add[1] != "add":
             continue
@@ -540,7 +540,7 @@ def lift_vector(mn, o):
         v = lift_mmx(mn, o)
         if v is not None:
             return v
-    if mn in ("movaps", "movups", "movapd", "movupd", "movdqa", "movdqu"):
+    if mn in ("movaps", "movups", "movapd", "movupd", "movdqa", "movdqu", "lddqu"):
         d, s_ = o
         return xset(d, xget(s_))
     if mn in ("movss", "movsd") and len(o) == 2 and (o[0].kind == "xmm" or o[1].kind == "xmm"):
@@ -1207,7 +1207,10 @@ TABLES = []                                  # find_switches: the [lo, hi) of ea
 # runs there: with SSSE3_ONLY set, such instructions are lifted as traps rather than failing the
 # function (the x86 build leaves it clear: Rosetta reports newer CPUs).
 SSSE3_ONLY = [False]
-SSE4 = {"ptest", "blendps", "blendpd", "blendvps", "blendvpd", "pblendvb", "pblendw", "pcmpistri", "pcmpestri",
+SSE4 = {"aesenc", "aesenclast", "aesdec", "aesdeclast", "aesimc", "aeskeygenassist", "pclmulqdq",   # AES-NI,
+        "mulx", "rorx", "sarx", "shlx", "shrx", "andn", "bzhi", "pdep", "pext", "adcx", "adox",          # BMI, ADX,
+        "sha1rnds4", "sha1nexte", "sha1msg1", "sha1msg2", "sha256rnds2", "sha256msg1", "sha256msg2",    # SHA
+        "ptest", "blendps", "blendpd", "blendvps", "blendvpd", "pblendvb", "pblendw", "pcmpistri", "pcmpestri",
         "pcmpistrm", "pcmpestrm", "pminsb", "pminsd", "pminuw", "pminud", "pmaxsb", "pmaxsd", "pmaxuw", "pmaxud",
         "pmulld", "pmuldq", "pcmpeqq", "pcmpgtq", "packusdw", "phminposuw", "pmovsxbw", "pmovsxbd", "pmovsxbq",
         "pmovsxwd", "pmovsxwq", "pmovsxdq", "pmovzxbw", "pmovzxbd", "pmovzxbq", "pmovzxwd", "pmovzxwq", "pmovzxdq",
@@ -1277,6 +1280,16 @@ def find_switches(insns, pe, start, end):
         if all(any(a <= x < b for a, b in FUNC) or start <= x < end for x in targets):
             out[va] = targets
     return out
+
+
+def is_function_start(image, va):
+    """Is va where one of the image's functions starts (LC_FUNCTION_STARTS)?"""
+    import bisect
+    st = getattr(image, "_starts", None)
+    if st is None:
+        st = image._starts = [s for s, _ in image.functions()]
+    i = bisect.bisect_left(st, va)
+    return i < len(st) and st[i] == va
 
 
 def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
@@ -1400,7 +1413,11 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
         label = f"L_{va:x}: ;" if va in targets else ""
         body.append(f"  {label}{stmt}  // {mn} {ops}".rstrip())
     last = insns[-1][1]
-    if last == "call":                       # a call that never returns (IL2CPP's throw helpers)
+    if last == "call" and image is not None and insns[-1][0] < end and is_function_start(image, end):
+        # Falls through into the next function once the call returns (a label with a symbol of
+        # its own, such as the bridge's seh_handler_ret): go on there, as a tail jump would.
+        body.append("  " + lift_insn(end, "jmp", f"{end:#x}", end, labels) + f"  // (falls into {end:#x})")
+    elif last == "call":                     # a call that never returns (IL2CPP's throw helpers)
         body.append("  __builtin_trap();  // the call above does not return")
     elif last not in ("ret", "jmp", "int3", "ud2", "hlt") and not is_rep_ret(insns[-1]):
         raise Unsupported("falls off the end")

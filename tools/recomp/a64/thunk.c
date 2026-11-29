@@ -13,6 +13,7 @@
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <mach/thread_status.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -352,18 +353,33 @@ static void fix_thread_create(cpu_t *c, x_import *im, pthread_attr_t *mine) {
     c->gpr[RSI] = (uint64_t)(uintptr_t)mine;
 }
 
+// Can n bytes at a be read? (an address a call goes to may be anything)
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+static int a64_readable(uint64_t a, size_t n) {
+    mach_vm_address_t addr = a;
+    mach_vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t obj;
+    if (mach_vm_region(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj)) return 0;
+    return addr <= a && a + n <= addr + size && (info.protection & VM_PROT_READ);
+}
+
 static void call_import(cpu_t *c, x_import *im) {
     im->calls++;
     // ___chkstk_darwin (____chkstk_darwin as a symbol) probes the stack pages below rsp for a frame of rax bytes and returns with
     // rax unchanged (its own convention, not the ABI's). Guest stacks are allocated up front: just
     // return, keeping rax.
     if (!strcmp(im->name, "____chkstk_darwin")) { c->gpr[RSP] += 8; return; }
-    // A fault handler in lifted code would get an arm64 ucontext where it reads an x86 one (the
-    // bridge turns faults into SEH exceptions from mcontext's registers): not supported yet, so
-    // such handlers aren't installed and a fault is reported as it happens.
+    if (a64_unwind_import(c, im->name)) return;
+    // A signal handler in an x86 image would get an arm64 ucontext where it reads an x86 one (the
+    // bridge turns faults into SEH exceptions from mcontext's registers; Unity's crash reporter
+    // records the thread): not supported yet, so such handlers aren't installed and a fault or
+    // trap is reported as it happens.
     if (!strcmp(im->name, "_sigaction") && c->gpr[RSI]) {
         uint64_t h = LD64(c->gpr[RSI]);
-        if (rt_lookup(h) && (c->gpr[RDI] == SIGSEGV || c->gpr[RDI] == SIGBUS || c->gpr[RDI] == SIGILL || c->gpr[RDI] == SIGFPE)) {
+        if (h > 1 && (rt_lookup(h) || a64_image_at(h))) {    // (SIG_DFL and SIG_IGN are 0 and 1)
             fprintf(stderr, "[thunk] sigaction(%d) with a lifted handler: not installed\n", (int)c->gpr[RDI]);
             c->gpr[RAX] = 0;
             c->gpr[RSP] += 8;
@@ -427,6 +443,15 @@ void a64_native_call(cpu_t *c, uint64_t target) {
     // called as a C function with the generic register mapping.
     if (x_is_native_code((const void *)(uintptr_t)target)) {
         call_generic(c, (void *)(uintptr_t)target);
+        return;
+    }
+    // Code made at run time, which can't have been lifted: the bridge's stub for functions of
+    // the plugins it stands in for (loader/shims.c: xor eax, eax; xorps xmm0, xmm0; ret).
+    static const uint8_t ret0[6] = {0x31, 0xc0, 0x0f, 0x57, 0xc0, 0xc3};
+    if (!a64_image_at(target) && a64_readable(target, 6) && !memcmp((const void *)(uintptr_t)target, ret0, 6)) {
+        c->gpr[RAX] = 0;
+        memset(c->xmm[0], 0, 16);
+        c->gpr[RSP] += 8;
         return;
     }
     const x_image *im = a64_image_at(target);

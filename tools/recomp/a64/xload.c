@@ -203,6 +203,59 @@ static int run_chained(x_image *img, const uint8_t *file, const struct linkedit_
     return 0;
 }
 
+// ---- thread-local variables -------------------------------------------------------------------
+// dyld would point each __thread_vars descriptor {thunk, key, offset} at its tlv_get_addr with a
+// key of its own; here the thunk is an address the thunks intercept (tlv_get) and the key indexes
+// tlvs[]. A thread's block is a copy of the image's TLV template (its __thread_data, then
+// __thread_bss's zeros), made on the thread's first access. x86's convention for the thunk: the
+// descriptor in rdi, the address back in rax, every other register kept.
+#include <pthread.h>
+typedef struct { uint64_t lo, size; pthread_key_t key; } tlv_image;
+static tlv_image tlvs[8];
+static unsigned ntlv;
+#define X_TLV_THUNK 0x7a7a746c76000000ull
+
+static void tlv_get(cpu_t *c) {
+    const uint64_t *d = (const uint64_t *)(uintptr_t)c->gpr[RDI];
+    tlv_image *t = &tlvs[d[1] < ntlv ? d[1] : 0];
+    uint8_t *blk = pthread_getspecific(t->key);
+    if (!blk) {
+        blk = malloc(t->size ? t->size : 1);
+        memcpy(blk, (const void *)(uintptr_t)t->lo, t->size);
+        pthread_setspecific(t->key, blk);
+    }
+    c->gpr[RAX] = (uint64_t)(uintptr_t)blk + d[2];
+    c->gpr[RSP] += 8;                        // the thunk's ret
+}
+
+static void tlv_setup(x_image *img, const struct mach_header_64 *mh) {
+    uint64_t lo = ~0ull, hi = 0, vlo = 0, vn = 0;
+    const struct load_command *lc = (const void *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const void *)((const char *)lc + lc->cmdsize)) {
+        if (lc->cmd != LC_SEGMENT_64) continue;
+        const struct segment_command_64 *sg = (const void *)lc;
+        const struct section_64 *sc = (const struct section_64 *)(sg + 1);
+        for (uint32_t k = 0; k < sg->nsects; k++) {
+            uint32_t type = sc[k].flags & SECTION_TYPE;
+            if (type == S_THREAD_LOCAL_REGULAR || type == S_THREAD_LOCAL_ZEROFILL) {
+                if (sc[k].addr < lo) lo = sc[k].addr;
+                if (sc[k].addr + sc[k].size > hi) hi = sc[k].addr + sc[k].size;
+            }
+            if (type == S_THREAD_LOCAL_VARIABLES) vlo = sc[k].addr, vn = sc[k].size / 24;
+        }
+    }
+    if (!vn || ntlv == sizeof tlvs / sizeof *tlvs) return;
+    tlv_image *t = &tlvs[ntlv];
+    t->lo = img->base + (lo == ~0ull ? 0 : lo);
+    t->size = hi > lo ? hi - lo : 0;
+    pthread_key_create(&t->key, free);
+    uint64_t *d = (uint64_t *)(uintptr_t)(img->base + vlo);
+    for (uint64_t i = 0; i < vn; i++) d[3 * i] = X_TLV_THUNK, d[3 * i + 1] = ntlv;
+    if (!ntlv) a64_intercept(X_TLV_THUNK, tlv_get);
+    ntlv++;
+    fprintf(stderr, "[xload] %llu thread-local variables (%llu bytes a thread)\n", (unsigned long long)vn, (unsigned long long)t->size);
+}
+
 int x_load(const char *path, x_image *img) {
     memset(img, 0, sizeof *img);
     img->path = strdup(path);
@@ -274,6 +327,7 @@ int x_load(const char *path, x_image *img) {
         run_binds(img, file + di->lazy_bind_off, file + di->lazy_bind_off + di->lazy_bind_size, 1, 0, &unresolved);
         run_binds(img, file + di->weak_bind_off, file + di->weak_bind_off + di->weak_bind_size, 0, 1, &unresolved);
     }
+    tlv_setup(img, mh);                      // after the binds (which bound the thunks to _tlv_bootstrap)
     free(file);
     if (a64_nimages < 8) a64_images[a64_nimages++] = img;
     fprintf(stderr, "[xload] %s at %p: %u new function imports (%u binds not found natively)\n",
