@@ -7,6 +7,9 @@
 
 #include "recomp.h"
 
+int rt_ssse3_cpu;
+__attribute__((constructor)) static void rt_cpu_from_env(void) { rt_ssse3_cpu = getenv("GLADE_SSSE3_CPU") != NULL; }
+
 #define SIDE_STACK_SIZE (4u << 20)
 
 #include <stddef.h>

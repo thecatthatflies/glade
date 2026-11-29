@@ -83,10 +83,14 @@ uint64_t rt_gs_base(void);                   // rt.c
 
 // cpuid: the real one on x86. On arm64, an x86 CPU with what the lifter supports: SSE to SSSE3,
 // cmpxchg16b, popcnt; no SSE4 or AVX (so code picking paths by cpuid stays on lifted ground).
+#if defined(__x86_64__)
+extern int rt_ssse3_cpu;                     // GLADE_SSSE3_CPU=1 (rt.c): report the arm64 player's CPU on x86 too
+#endif
 static inline void rt_cpuid(uint32_t leaf, uint32_t sub, uint32_t o[4]) {
 #if defined(__x86_64__)
-    __asm__ volatile("cpuid" : "=a"(o[0]), "=b"(o[1]), "=c"(o[2]), "=d"(o[3]) : "a"(leaf), "c"(sub));
-#else
+    if (!rt_ssse3_cpu) { __asm__ volatile("cpuid" : "=a"(o[0]), "=b"(o[1]), "=c"(o[2]), "=d"(o[3]) : "a"(leaf), "c"(sub)); return; }
+#endif
+    {
     static const char brand[48] = "Glade x86-64 on arm64";
     (void)sub;
     o[0] = o[1] = o[2] = o[3] = 0;
@@ -102,7 +106,7 @@ static inline void rt_cpuid(uint32_t leaf, uint32_t sub, uint32_t o[4]) {
     case 0x80000001: o[3] = (1u << 11) | (1u << 20) | (1u << 29); break;   // syscall nx lm
     case 0x80000002: case 0x80000003: case 0x80000004: memcpy(o, brand + 16 * (leaf - 0x80000002), 16); break;
     }
-#endif
+    }
 }
 static inline uint64_t rt_xgetbv(uint32_t which) {
 #if defined(__x86_64__)

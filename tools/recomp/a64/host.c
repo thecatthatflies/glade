@@ -6,6 +6,7 @@
 #include <crt_externs.h>
 #include <dlfcn.h>
 #include <execinfo.h>
+#include <pthread.h>
 #include <unistd.h>
 #include <libgen.h>
 #include <mach-o/dyld.h>
@@ -110,6 +111,19 @@ extern void (*rt_watcher)(cpu_t *, unsigned, int);
 enum { WATCH_GA = 1000 };
 static unsigned watch_idx[16];
 static void watcher(cpu_t *c, unsigned which, int after);
+static void *peek_thread(void *arg) {
+    uint64_t at = *(uint64_t *)arg;
+    for (int i = 0;; i++) {
+        sleep(2);
+        uint64_t k = *(volatile uint64_t *)(uintptr_t)at, sf = k ? *(volatile uint64_t *)(uintptr_t)(k + 0xb8) : 0;
+        if (!sf) { fprintf(stderr, "[peek] %ds: class not set up yet\n", 2 * i); continue; }
+        const uint8_t *b = (const uint8_t *)(uintptr_t)sf;
+        fprintf(stderr, "[peek] %ds:", 2 * i);
+        for (int j = 0; j < 16; j++) fprintf(stderr, " %02x", b[j]);
+        fprintf(stderr, "\n");
+    }
+    return NULL;
+}
 static void pe_mapped(uint64_t base) {
     static int once;                         // the first is GameAssembly.dll (plugin DLLs don't load: main)
     if (once++) return;
@@ -119,6 +133,14 @@ static void pe_mapped(uint64_t base) {
     a64_intercept(base + RVA_MEMSET, w_memset);
     a64_intercept(base + RVA_MEMMOVE, w_memmove);
     fprintf(stderr, "[host] GameAssembly.dll at %#llx (slide %#llx)\n", (unsigned long long)base, (unsigned long long)ga_slide);
+    // GLADE_A64_PEEK=<va>: debugging, every 2 s log the first 16 bytes of the static fields of the
+    // IL2CPP class whose pointer GameAssembly.dll keeps at va (klass->static_fields at +0xb8).
+    if (getenv("GLADE_A64_PEEK")) {
+        static uint64_t peek;
+        peek = strtoull(getenv("GLADE_A64_PEEK"), NULL, 16) + ga_slide;
+        pthread_t t;
+        pthread_create(&t, NULL, peek_thread, &peek);
+    }
     // GLADE_A64_WATCH_GA=<va>[,<va>...]: debugging, log calls to these GameAssembly.dll functions
     // (preferred-base addresses, as Il2CppDumper lists them) with the class of their first two arguments.
     const char *w = getenv("GLADE_A64_WATCH_GA");
@@ -190,9 +212,11 @@ static void watcher(cpu_t *c, unsigned which, int after) {
     switch (watch_idx[which]) {
     case WATCH_GA: {
         uint64_t a0 = c->gpr[RCX], a1 = c->gpr[RDX];
-        if (!after) fprintf(stderr, "[watch] ga %#llx(%s, %s)\n", (unsigned long long)(rt_watch[which] - ga_slide),
+        if (!after) fprintf(stderr, "[watch] ga %#llx(%s, %s; rdx %#llx r8 %#llx) from %#llx\n", (unsigned long long)(rt_watch[which] - ga_slide),
                             readable(a0, 8) ? klass_name(*(const uint64_t *)(uintptr_t)a0) : "-",
-                            readable(a1, 8) ? klass_name(*(const uint64_t *)(uintptr_t)a1) : "-");
+                            readable(a1, 8) ? klass_name(*(const uint64_t *)(uintptr_t)a1) : "-",
+                            (unsigned long long)a1, (unsigned long long)c->gpr[R8],
+                            (unsigned long long)(*(const uint64_t *)(uintptr_t)c->gpr[RSP] - ga_slide));
         break;
     }
     case 0: if (!after) fprintf(stderr, "[watch] class_from_name(%s, %s)", cstr(c->gpr[RSI]) ? cstr(c->gpr[RSI]) : "", cstr(c->gpr[RDX]) ? cstr(c->gpr[RDX]) : "?");
