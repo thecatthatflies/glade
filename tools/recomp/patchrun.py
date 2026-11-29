@@ -59,6 +59,35 @@ def link(out, chunk_objs, table_obj, rt_objs, mod_obj, name="lifted"):
                     "-o", os.path.join(out, "mods", f"{name}.dylib")], check=True)
 
 
+def find_resume_points(dll, pe, bounds):
+    """Catch continuations, where execution resumes after an exception is caught: an MSVC catch
+    funclet returns its continuation, `lea rax, [rip + X]` then its epilogue and ret, X inside the
+    parent function. Recorded in lift.RESUME for the lifted parents (arm64 build)."""
+    import bisect
+    starts = sorted(bounds)
+    recent, n = [], 0
+    for va, mn, ops in lift.disassemble_all(dll, pe):
+        recent.append((va, mn, ops))
+        if len(recent) > 6:
+            recent.pop(0)
+        if mn != "ret":
+            continue
+        for k in range(len(recent) - 2, -1, -1):
+            pva, pmn, pops = recent[k]
+            if pmn == "lea" and pops.startswith("rax, [rip"):
+                m = re.search(r"## 0x([0-9a-f]+)|\[rip ([+-]) (0x[0-9a-f]+)\]", pops)
+                if m and m.group(3):
+                    x = recent[k + 1][0] + int(m.group(3), 16) * (1 if m.group(2) == "+" else -1)
+                    i = bisect.bisect_right(starts, x) - 1
+                    if i >= 0 and starts[i] < x < bounds[starts[i]] and not starts[i] <= va < bounds[starts[i]]:
+                        lift.RESUME.setdefault(starts[i], set()).add(x)
+                        n += 1
+                break
+            if not (pmn in ("add", "pop") or (pmn == "mov" and pops.startswith("rsp"))):
+                break
+    print(f"{n} catch continuations in {len(lift.RESUME)} functions", flush=True)
+
+
 def function_entries(pe):
     """Starts of .pdata entries that are whole functions: not chained to another entry (a chained
     entry is a later part of a function, jumped into, never entered with a return address on top)."""
@@ -127,6 +156,8 @@ def main():
             want.add(pe.base + f[0])
     starts = sorted(want)
     entries = function_entries(pe)
+    if a.slide:
+        find_resume_points(a.dll, pe, bounds)
     out = a.out or os.path.join(ROOT, "build/recomp/patchrun")
     os.makedirs(os.path.join(out, "mods"), exist_ok=True)
     for old in os.listdir(out):

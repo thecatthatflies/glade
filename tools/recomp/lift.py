@@ -1087,6 +1087,10 @@ PREFIX = ["f"]      # lifted functions are named <prefix>_<address> (one prefix 
 # What gs: points at: "tsd" (macOS: the thread's pthread TSD array), "teb" (Windows code: the
 # thread's TEB, which the loader keeps under a pthread key), or None (not lifted).
 GS = ["tsd"]
+# Resume points: function start -> addresses inside it where execution can resume after an
+# exception (catch continuations). Such a function keeps a frame record (rt_frame) so the runtime
+# can longjmp back into it (rt_resume).
+RESUME = {}
 
 
 def resolve_direct(chunk_files, lifted):
@@ -1262,6 +1266,8 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
             t = re.match(r"0x([0-9a-f]+)", ops)
             if t:
                 targets.add(int(t.group(1), 16))
+    resume = sorted(x for x in RESUME.get(start, ()) if x in labels)
+    targets |= set(resume)
     body = []
     locked = False
     for k, (va, mn, ops) in enumerate(insns):
@@ -1294,8 +1300,25 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
             f"  xmm_t {', '.join(f'x{i}_' for i in range(16))}; {xmm};\n"
             + (f"  xmm_t {', '.join(f'x{i}_ = {{{{0}}}}' for i in range(16, 24))};\n" if any(f"x{i}_" in b for b in body for i in range(16, 24)) else "") +
             f"  int fk = FK_LOGIC, fsz = 8; uint64_t fa = 0, fb = 0, fr = 0;\n"
+            + resume_prologue(start, resume, slide)
             + "\n".join(body) +
-            f"\nout:\n  {store}\n  (void)fk; (void)fsz; (void)fa; (void)fb; (void)fr;\n}}\n")
+            f"\nout:\n  {'rt_frame_pop(&fr_); ' if resume else ''}{store}\n  (void)fk; (void)fsz; (void)fa; (void)fb; (void)fr;\n}}\n")
+
+
+def resume_prologue(start, resume, slide):
+    """For a function with resume points: its frame record, and the way back in after rt_resume
+    longjmps here (every register reloaded from the resume context, then on at the address)."""
+    if not resume:
+        return ""
+    s_ = "S_ + " if slide else ""
+    pts = ", ".join(f"{s_}0x{x:x}ull" for x in resume)
+    cases = " ".join(f"case 0x{x:x}ull: goto L_{x:x};" for x in resume)
+    regs = " ".join(f"r{i}_ = fr_.ctx.gpr[{i}];" for i in range(16))
+    xmm = " ".join(f"memcpy(&x{i}_, fr_.ctx.xmm[{i}], 16);" for i in range(16))
+    return (f"  uint64_t pts_[] = {{{pts}}};\n"
+            f"  rt_frame fr_; rt_frame_push(&fr_, c, r4_, pts_, {len(resume)});\n"
+            f"  if (_setjmp(fr_.jb)) {{ c = fr_.c; {regs} {xmm} fk = FK_LOGIC;\n"
+            f"    switch (fr_.rip{' - S_' if slide else ''}) {{ {cases} default: __builtin_trap(); }} }}\n")
 
 
 def main():

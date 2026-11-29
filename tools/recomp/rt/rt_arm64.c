@@ -2,6 +2,7 @@
 // code runs natively here, so there is no crossing into original x86 code: a call to an address
 // with no lifted function goes to rt_native_call, which a host sets (an import thunk, a test
 // harness), else it is fatal. Same image tables and lookup as rt.c.
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -49,5 +50,38 @@ void rt_call(cpu_t *c, uint64_t target) {
     if (f) { f(c); return; }
     if (rt_native_call) { rt_native_call(c, target); return; }
     fprintf(stderr, "[rt] call to %#llx: no lifted code there, and no way to run x86 code\n", (unsigned long long)target);
+    abort();
+}
+
+// ---- exceptions: frame records and resuming into them (recomp.h) ----------------------------
+static pthread_key_t frame_key;
+static pthread_once_t frame_once = PTHREAD_ONCE_INIT;
+static void make_frame_key(void) { pthread_key_create(&frame_key, NULL); }
+
+void rt_frame_push(rt_frame *f, cpu_t *c, uint64_t rsp, const uint64_t *points, unsigned n) {
+    pthread_once(&frame_once, make_frame_key);
+    f->prev = pthread_getspecific(frame_key);
+    f->c = c, f->rsp = rsp, f->points = points, f->npoints = n;
+    pthread_setspecific(frame_key, f);
+}
+
+void rt_frame_pop(rt_frame *f) {
+    pthread_setspecific(frame_key, f->prev);
+}
+
+void rt_resume(const cpu_t *ctx, uint64_t rip) {
+    pthread_once(&frame_once, make_frame_key);
+    for (rt_frame *f = pthread_getspecific(frame_key); f; f = f->prev) {
+        if (f->rsp < ctx->gpr[RSP]) continue;    // a frame below the target: being unwound
+        for (unsigned k = 0; k < f->npoints; k++)
+            if (f->points[k] == rip) {
+                pthread_setspecific(frame_key, f);   // records deeper than the target are gone
+                f->ctx = *ctx;
+                f->rip = rip;
+                _longjmp(f->jb, 1);
+            }
+    }
+    fprintf(stderr, "[rt] resume at %#llx (rsp %#llx): no live frame has that resume point\n",
+            (unsigned long long)rip, (unsigned long long)ctx->gpr[RSP]);
     abort();
 }

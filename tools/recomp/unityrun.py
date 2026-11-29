@@ -52,6 +52,7 @@ def main():
     ap.add_argument("--slide", default="up_slide", help="the variable holding the image's slide")
     ap.add_argument("--prefix", default="f", help="lifted functions' name prefix (one per image in a link)")
     ap.add_argument("--out", help="output folder (default build/recomp/unityrun)")
+    ap.add_argument("--skip", action="append", default=[], help="a symbol not to lift (calls reach the runtime, which handles it)")
     a = ap.parse_args()
     global OUT
     OUT = a.out or OUT
@@ -74,8 +75,11 @@ def main():
         if i >= 0:
             insns[starts[i]].append((va, mn, ops))
 
+    skip = {va for va, n in m.names.items() if n in a.skip}
     lifted, patch, chunk_files, f, size = [], [], [], None, 0
     for start, end in funcs:
+        if start in skip:
+            continue
         try:
             code = lift.lift_function(m.path, start, end, insns.get(start), slide=a.slide, image=m)
         except lift.Unsupported:

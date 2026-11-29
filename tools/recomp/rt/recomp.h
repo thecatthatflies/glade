@@ -130,6 +130,26 @@ static inline uint64_t rt_rdtsc(void) {
 extern const uint64_t *rt_teb_key_ptr;
 #define rt_teb_base() LD64(rt_gs_base() + *rt_teb_key_ptr * 8)
 
+// Exceptions on arm64: a function holding catch continuations keeps a frame record while it runs;
+// rt_resume (on the way out of exception dispatch, with the target CONTEXT as a cpu_t and rip)
+// longjmps into the innermost live record whose function has that resume point and whose frame
+// holds the target stack pointer.
+int _setjmp(int *) __attribute__((returns_twice));      // libc's, declared here: lifted code is built
+void _longjmp(int *, int) __attribute__((noreturn));    // without system headers
+typedef struct rt_frame {
+    struct rt_frame *prev;
+    cpu_t *c;
+    uint64_t rsp;                            // the guest stack pointer at entry (its return address)
+    const uint64_t *points;
+    unsigned npoints;
+    int jb[48];                              // _setjmp's buffer (arm64's _JBLEN; more than x86-64's)
+    cpu_t ctx;                               // set by rt_resume
+    uint64_t rip;
+} rt_frame;
+void rt_frame_push(rt_frame *f, cpu_t *c, uint64_t rsp, const uint64_t *points, unsigned n);
+void rt_frame_pop(rt_frame *f);
+void rt_resume(const cpu_t *ctx, uint64_t rip) __attribute__((noreturn));
+
 // ---- memory -------------------------------------------------------------------------------
 #define LD8(a)  (*(const uint8_t *)(uintptr_t)(a))
 #define LD16(a) ({ uint16_t _v; memcpy(&_v, (const void *)(uintptr_t)(a), 2); _v; })

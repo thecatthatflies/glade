@@ -88,6 +88,21 @@ static void find_pe(const char *macos_dir) {
     a64_pe_mapped = pe_mapped;
 }
 
+// The bridge's seh_restore_context(const CONTEXT *ctx): loads every register and continues at
+// ctx->Rip with rsp = ctx->Rsp, the end of exception dispatch. Not lifted: resumed here into the
+// lifted function holding that continuation (rt_resume).
+static void seh_restore(cpu_t *c) {
+    const uint8_t *ctx = (const uint8_t *)(uintptr_t)c->gpr[RDI];
+    static const int off[16] = {0x78, 0x80, 0x88, 0x90, 0x98, 0xA0, 0xA8, 0xB0, 0xB8, 0xC0, 0xC8, 0xD0, 0xD8, 0xE0, 0xE8, 0xF0};
+    cpu_t r;
+    memset(&r, 0, sizeof r);
+    for (int i = 0; i < 16; i++) memcpy(&r.gpr[i], ctx + off[i], 8);   // rax rcx rdx rbx rsp rbp rsi rdi r8-r15
+    for (int i = 0; i < 16; i++) memcpy(r.xmm[i], ctx + 0x1A0 + 16 * i, 16);
+    uint64_t rip;
+    memcpy(&rip, ctx + 0xF8, 8);
+    rt_resume(&r, rip);
+}
+
 static x_image bridge;
 static int g_argc;
 static char **g_argv;
@@ -116,7 +131,9 @@ int main(int argc, char **argv) {
     if (extra2_table) rt_add_image(img.base, extra2_table, extra2_count, NULL);
     if (extra3_table) rt_add_image(img.base, extra3_table, extra3_count, NULL);
     if (extra4_table) rt_add_image(img.base, extra4_table, extra4_count, NULL);
-    uint8_t *st = mmap(NULL, MAIN_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    // The main guest stack lives on the main thread's own stack (linked big), so the GC's scan of
+    // the thread's stack covers it (see reverse.c).
+    uint8_t *st = __builtin_alloca(MAIN_STACK);
     main_stack_top = (uint64_t)(uintptr_t)st + MAIN_STACK - 4096;   // headroom: thunks read the slots above a frame
 
     // The bridge (GameAssembly.dylib, x86) and GameAssembly.dll's lifted code, if linked in.
@@ -126,6 +143,7 @@ int main(int argc, char **argv) {
             br_slide = bridge.base;
             extern const uint64_t *rt_teb_key_ptr;   // Windows code's gs: the bridge's TEB key (teb.c)
             rt_teb_key_ptr = (const uint64_t *)(uintptr_t)x_symbol(&bridge, "_teb_key");
+            a64_intercept(x_symbol(&bridge, "_seh_restore_context"), seh_restore);
             rt_add_image(bridge.base, b_lifted_table, b_lifted_count, NULL);
             a64_bridge_open = open_bridge;
         }

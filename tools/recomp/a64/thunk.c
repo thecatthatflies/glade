@@ -11,6 +11,8 @@
 // pointer on x86, a plain pointer here). Those are classified here and handled case by case.
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
+#include <mach/thread_status.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <malloc/malloc.h>
@@ -296,9 +298,43 @@ static void fix_memory_call(cpu_t *c, x_import *im) {
     if (!strcmp(n, "_mprotect") || !strcmp(n, "_mmap")) c->gpr[RDX] &= ~4ull;   // PROT_EXEC
 }
 
+// thread_get_state with x86_THREAD_STATE64 (the GC's GetThreadContext, on a suspended thread): the
+// thread's registers are arm64 ones, holding lifted code's values. They are written into its stack
+// below its stack pointer (past the red zone) and that address is reported as rsp, so a scan
+// from "rsp" to the stack top covers the registers, the host frames and the guest stack.
+typedef struct {                             // x86_thread_state64_t (not in the arm64 SDK)
+    uint64_t __rax, __rbx, __rcx, __rdx, __rdi, __rsi, __rbp, __rsp, __r8, __r9, __r10, __r11, __r12, __r13, __r14, __r15,
+             __rip, __rflags, __cs, __fs, __gs;
+} x86_state64;
+static int call_thread_state(cpu_t *c, x_import *im) {
+    if (strcmp(im->name, "_thread_get_state") || c->gpr[RSI] != 4) return 0;   // x86_THREAD_STATE64
+    arm_thread_state64_t a;
+    mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
+    kern_return_t kr = thread_get_state((thread_act_t)c->gpr[RDI], ARM_THREAD_STATE64, (thread_state_t)&a, &n);
+    if (kr == KERN_SUCCESS) {
+        uint64_t sp = arm_thread_state64_get_sp(a), dump = (sp - 512 - 31 * 8) & ~15ull;
+        memcpy((void *)(uintptr_t)dump, a.__x, 29 * 8);
+        ((uint64_t *)(uintptr_t)dump)[29] = arm_thread_state64_get_fp(a);
+        ((uint64_t *)(uintptr_t)dump)[30] = arm_thread_state64_get_lr(a);
+        x86_state64 *x = (x86_state64 *)(uintptr_t)c->gpr[RDX];
+        memset(x, 0, sizeof *x);
+        x->__rax = a.__x[0], x->__rbx = a.__x[19], x->__rcx = a.__x[1], x->__rdx = a.__x[2];
+        x->__rdi = a.__x[3], x->__rsi = a.__x[4], x->__rbp = a.__x[20], x->__r8 = a.__x[5];
+        x->__r9 = a.__x[6], x->__r10 = a.__x[7], x->__r11 = a.__x[8], x->__r12 = a.__x[21];
+        x->__r13 = a.__x[22], x->__r14 = a.__x[23], x->__r15 = a.__x[24];
+        x->__rsp = dump;
+        x->__rip = arm_thread_state64_get_pc(a);
+        *(mach_msg_type_number_t *)(uintptr_t)c->gpr[RCX] = sizeof(x86_state64) / 4;
+    }
+    c->gpr[RAX] = (uint64_t)kr;
+    c->gpr[RSP] += 8;
+    return 1;
+}
+
 static void call_import(cpu_t *c, x_import *im) {
     im->calls++;
     if (call_dyld(c, im)) return;
+    if (call_thread_state(c, im)) return;
     fix_memory_call(c, im);
     if (!strcmp(im->name, "_mmap") && a64_pe_preferred && c->gpr[RDI] == a64_pe_preferred) {
         call_generic(c, im->fn);
@@ -312,7 +348,17 @@ static void call_import(cpu_t *c, x_import *im) {
     call_generic(c, im->fn);
 }
 
+// Addresses the host handles itself (code that can't be lifted, such as the bridge's SEH context
+// restore, which jumps into the middle of a function).
+static struct { uint64_t addr; void (*fn)(cpu_t *); } intercepts[16];
+static unsigned nintercepts;
+void a64_intercept(uint64_t addr, void (*fn)(cpu_t *)) {
+    if (addr && nintercepts < 16) intercepts[nintercepts].addr = addr, intercepts[nintercepts++].fn = fn;
+}
+
 void a64_native_call(cpu_t *c, uint64_t target) {
+    for (unsigned i = 0; i < nintercepts; i++)
+        if (intercepts[i].addr == target) { intercepts[i].fn(c); return; }
     uint64_t t = a64_tramp_target((const void *)(uintptr_t)target);
     if (t) target = t;                       // our own trampoline, handed back: straight to lifted code
     lifted_fn lf = rt_lookup(target);

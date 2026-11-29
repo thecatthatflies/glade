@@ -55,13 +55,17 @@ void a64_reverse(uint64_t i, a64_regs *r) {
     lifted_fn f = rt_lookup(t->target);
     if (!f) { fprintf(stderr, "[reverse] %s: %#llx isn't lifted\n", t->what ? t->what : "callback", (unsigned long long)t->target); abort(); }
     uint64_t outer = a64_guest_sp(), sp = outer;
-    if (!sp) {                               // not inside lifted code: this thread's own stack
-        sp = (uint64_t)(uintptr_t)pthread_getspecific(own_stack_key);
-        if (!sp) {
-            uint8_t *st = mmap(NULL, GUEST_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-            sp = (uint64_t)(uintptr_t)st + GUEST_STACK - 4096;   // headroom above the first frame
-            pthread_setspecific(own_stack_key, (void *)(uintptr_t)sp);
-        }
+    if (!sp) {
+        // Not inside lifted code: a guest stack inside this thread's own stack, so that a scan of
+        // the thread's stack (the GC's, from its stack pointer to the top) sees it too: half of
+        // what's free below here, at most GUEST_STACK.
+        uint8_t *top = pthread_get_stackaddr_np(pthread_self());
+        size_t size = pthread_get_stacksize_np(pthread_self());
+        uint8_t here;
+        size_t free_ = (size_t)(&here - (top - size));
+        size_t n = free_ / 2 > GUEST_STACK ? GUEST_STACK : free_ / 2;
+        uint8_t *g = __builtin_alloca(n);
+        sp = (uint64_t)(uintptr_t)g + n - 4096;   // headroom above the first frame
     }
     sp = (sp - 256) & ~15ull;                // below whatever the interrupted code had (no red zone
                                              // in lifted code, but stay clear anyway)
