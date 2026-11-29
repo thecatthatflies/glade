@@ -200,6 +200,7 @@ static int in_icall_thunk(uint64_t pc) {
     return pc >= lo && pc < hi;
 }
 
+extern uint64_t (*glade_seh_return_fixup)(uint64_t rip, uint64_t rsp);   // below
 static int unwind_native(CONTEXT64 *c) {
     if (in_icall_thunk(c->Rip)) {
         uint64_t rbp = c->Rbp;
@@ -227,6 +228,15 @@ static int unwind_native(CONTEXT64 *c) {
     for (int i = 0; i < 16; i++) unw_set_reg(&cur, regs[i], (unw_word_t)GPR(c, i));
     unw_set_reg(&cur, UNW_REG_IP, (unw_word_t)c->Rip);          // last: selects the unwind info
     int st = unw_step(&cur);
+    if (st == 0 && glade_seh_return_fixup) {
+        // libunwind ends the walk when the caller's pc has no unwind info, after stepping. A call
+        // from recompiled code returns into the runtime's thunk, which has none; the step itself
+        // succeeded, so take the registers it got to if the fixup knows that return address.
+        unw_word_t ip, sp;
+        if (!unw_get_reg(&cur, UNW_REG_IP, &ip) && !unw_get_reg(&cur, UNW_X86_64_RSP, &sp) &&
+            glade_seh_return_fixup(ip, sp))
+            st = 1;
+    }
     if (st <= 0) {
         if (getenv("GLADE_EXC_TRACE")) fprintf(stderr, "[exc] native unwind: unw_step=%d at %s+%#llx (%s)\n", st,
                                                di.dli_fname, (unsigned long long)(c->Rip - (uint64_t)di.dli_fbase), di.dli_sname ? di.dli_sname : "?");

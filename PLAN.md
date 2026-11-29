@@ -612,3 +612,18 @@ what's different from GameAssembly, to do next:
   creation, which had the game throw "The Playable is null" every frame. the verlet simulation
   itself is still to do.
 - gameplay today: 40-50 fps on an m3 pro at 1800x1130, ~32 in particle-heavy scenes.
+
+### 2026-11-28: all of UnityPlayer.dylib runs lifted (headless)
+45,006 of its 45,007 patchable functions ran lifted headless for 4 minutes (11,400+ frames, 122
+million entries into lifted code), no crash, with the same log lines as the original code. two
+bugs on the way, each found by bisecting the patch list (prefix runs end at the first log line
+that differs, a few seconds each):
+- the bridge rewrites the player's EmitSerializationCommandsForField at startup (moon's generic
+  fields); its lifted version came from the file, so it serialized the stock way ("different
+  serialization layout" on load). the mod now compares every lifted function's bytes in memory
+  with the file before patching, and leaves any function something rewrote as original code
+  (not patched, and not called lifted from other lifted code).
+- an il2cpp exception thrown from lifted unity code (through the bridge's il2cpp_raise_exception)
+  went unhandled: libunwind ends a walk when the pc it steps to has no unwind info, and
+  call_native's return address has none. the native unwinder now takes the registers of such a
+  step when the recompiled-code fixup knows that return address.
