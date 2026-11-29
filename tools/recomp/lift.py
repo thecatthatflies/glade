@@ -137,10 +137,22 @@ def find_switches_clang(insns, image, start, end):
                 if a in REGS and REGS[a][0] in aliases and re.fullmatch(r"0x[0-9a-f]+|\d+", b):
                     bound = int(b, 0)
                 break
-        if bound is None or bound > 4096:
+        if bound is not None and bound > 4096:
             continue
         try:
-            targets = [table + image.read32s(table + 4 * i) for i in range(bound + 1)]
+            if bound is not None:
+                targets = [table + image.read32s(table + 4 * i) for i in range(bound + 1)]
+            else:                            # the bounds check is in another block: a table at the
+                targets = []                 # end of the function runs until an entry leaves its code
+                if not start <= table < end:
+                    continue
+                for i in range((end - table) // 4):
+                    t = table + image.read32s(table + 4 * i)
+                    if not start <= t < table:
+                        break
+                    targets.append(t)
+                if len(targets) < 2:
+                    continue
         except (TypeError, Exception):
             continue
         if all(start <= x < end for x in targets):
@@ -304,6 +316,16 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
         return write(d, f"__builtin_bswap{d.size * 8}({read(d)})")
     if mn in ("nop", "int3") or mn.startswith("nop"):
         return "" if mn != "int3" else "__builtin_trap();"
+    if mn == "lahf":                          # ah = SF ZF 0 AF 0 PF 1 CF
+        return ("r0_ = (r0_ & ~0xff00ull) | ((uint64_t)((f_sf(fk, fa, fb, fr, fsz) << 7) | (f_zf(fk, fa, fb, fr, fsz) << 6) | "
+                "(f_af(fk, fa, fb, fr, fsz) << 4) | "
+                "(f_pf(fk, fa, fb, fr, fsz) << 2) | 2 | f_cf(fk, fa, fb, fr, fsz)) << 8);")
+    if mn == "cpuid":
+        return "{ uint32_t o_[4]; rt_cpuid((uint32_t)r0_, (uint32_t)r1_, o_); r0_ = o_[0]; r3_ = o_[1]; r1_ = o_[2]; r2_ = o_[3]; }"
+    if mn == "xgetbv":                        # arm64 reports no OSXSAVE, so no extended state
+        return "{ uint64_t v_ = rt_xgetbv((uint32_t)r1_); r0_ = (uint32_t)v_; r2_ = v_ >> 32; }"
+    if mn in ("rdtsc", "rdtscp"):
+        return "{ uint64_t t_ = rt_rdtsc(); r0_ = (uint32_t)t_; r2_ = t_ >> 32; }"
     if mn in ("ud2", "hlt"):
         return "__builtin_trap();"
     if mn in ("sfence", "lfence", "mfence"):
@@ -874,6 +896,11 @@ def lift_vector_sat(mn, o):
 
 # ---- atomics, divide, multiply, bit tests -------------------------------------------------
 def lift_atomic(mn, o, locked):
+    if mn == "cmpxchg16b":                   # rdx:rax against [m]: equal -> store rcx:rbx, else load
+        (d,) = o
+        return ("{ unsigned __int128 exp_ = ((unsigned __int128)r2_ << 64) | r0_, new_ = ((unsigned __int128)r1_ << 64) | r3_; "
+                f"int ok_ = __atomic_compare_exchange_n((unsigned __int128 *)(uintptr_t)({d.addr}), &exp_, new_, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); "
+                "if (!ok_) { r0_ = (uint64_t)exp_; r2_ = (uint64_t)(exp_ >> 64); } fk = FK_RAW; fb = ok_; }")
     if mn == "cmpxchg":
         d, s_ = o
         n = d.size

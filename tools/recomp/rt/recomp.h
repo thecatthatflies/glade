@@ -81,6 +81,50 @@ uint64_t rt_gs_base(void);                   // rt.c
 #define SAT_S16(v) ((int16_t)((v) > 32767 ? 32767 : (v) < -32768 ? -32768 : (v)))
 #define SAT_U16(v) ((uint16_t)((v) > 65535 ? 65535 : (v) < 0 ? 0 : (v)))
 
+// cpuid: the real one on x86. On arm64, an x86 CPU with what the lifter supports: SSE to SSSE3,
+// cmpxchg16b, popcnt; no SSE4 or AVX (so code picking paths by cpuid stays on lifted ground).
+static inline void rt_cpuid(uint32_t leaf, uint32_t sub, uint32_t o[4]) {
+#if defined(__x86_64__)
+    __asm__ volatile("cpuid" : "=a"(o[0]), "=b"(o[1]), "=c"(o[2]), "=d"(o[3]) : "a"(leaf), "c"(sub));
+#else
+    static const char brand[48] = "Glade x86-64 on arm64";
+    (void)sub;
+    o[0] = o[1] = o[2] = o[3] = 0;
+    switch (leaf) {
+    case 0: o[0] = 1; memcpy(&o[1], "Genu", 4); memcpy(&o[3], "ineI", 4); memcpy(&o[2], "ntel", 4); break;
+    case 1:
+        o[0] = 0x000306a9;                   // family 6 (an Ivy Bridge signature)
+        o[1] = 0x00010800;                   // clflush 64 bytes, 1 logical processor
+        o[2] = (1u << 0) | (1u << 9) | (1u << 13) | (1u << 23);   // sse3 ssse3 cx16 popcnt
+        o[3] = (1u << 0) | (1u << 4) | (1u << 8) | (1u << 15) | (1u << 19) | (1u << 23) | (1u << 24) | (1u << 25) | (1u << 26);
+        break;                               // fpu tsc cx8 cmov clfsh mmx fxsr sse sse2
+    case 0x80000000: o[0] = 0x80000004; break;
+    case 0x80000001: o[3] = (1u << 11) | (1u << 20) | (1u << 29); break;   // syscall nx lm
+    case 0x80000002: case 0x80000003: case 0x80000004: memcpy(o, brand + 16 * (leaf - 0x80000002), 16); break;
+    }
+#endif
+}
+static inline uint64_t rt_xgetbv(uint32_t which) {
+#if defined(__x86_64__)
+    uint32_t lo, hi;
+    __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(which));
+    return ((uint64_t)hi << 32) | lo;
+#else
+    return which == 0 ? 3 : 0;               // x87 and SSE state only
+#endif
+}
+static inline uint64_t rt_rdtsc(void) {
+#if defined(__x86_64__)
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+#else
+    uint64_t v;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v));
+    return v;
+#endif
+}
+
 // ---- memory -------------------------------------------------------------------------------
 #define LD8(a)  (*(const uint8_t *)(uintptr_t)(a))
 #define LD16(a) ({ uint16_t _v; memcpy(&_v, (const void *)(uintptr_t)(a), 2); _v; })
@@ -135,6 +179,16 @@ static inline int f_of(int k, uint64_t a, uint64_t b, uint64_t r, int sz) {
     case FK_SHL: return b == 1 ? fsign(r, sz) ^ (int)((a >> (sz * 8 - 1)) & 1) : 0;
     case FK_SHR: return b == 1 ? fsign(a, sz) : 0;
     case FK_MUL: return (int)b;
+    default: return 0;
+    }
+}
+// AF (carry out of bit 3), for lahf: from the operands of an add or subtract.
+static inline int f_af(int k, uint64_t a, uint64_t b, uint64_t r, int sz) {
+    (void)sz;
+    switch (k) {
+    case FK_ADD: case FK_SUB: return (int)(((a ^ b ^ r) >> 4) & 1);
+    case FK_INC: case FK_DEC: return (int)(((a ^ 1 ^ r) >> 4) & 1);
+    case FK_NEG: return (int)(((a ^ r) >> 4) & 1);
     default: return 0;
     }
 }

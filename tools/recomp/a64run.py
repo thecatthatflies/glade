@@ -37,6 +37,8 @@ def main():
     ap.add_argument("--remote", help="user@host:objdir with arm64 chunk objects")
     ap.add_argument("--ssh", default="ssh")
     ap.add_argument("--n", type=int, default=50)
+    ap.add_argument("--host", action="store_true", help="build the player host (a64/host.c) into the test app instead of the bignum test")
+    ap.add_argument("--run", nargs=argparse.REMAINDER, help="with --host: run it with these player arguments")
     ap.add_argument("--extra-remote", help="user@host:objdir with objects of build/recomp/a64/extra (functions the lifter takes now that\n"
                                           "the unityrun build didn't: a second table)")
     a = ap.parse_args()
@@ -51,7 +53,7 @@ def main():
     srcs += [(os.path.join(SRC, "lifted_table.c"), os.path.join(OUT, "lifted_table.o"))]
     srcs += [(os.path.join(d, f), os.path.join(OUT, f + ".o")) for d, f in
              [(rt, "rt_arm64.c"), (a64, "xload.c"), (a64, "thunk.c"), (a64, "a64call.S"), (a64, "reverse.c"),
-              (a64, "tramp.S"), (a64, "marshal.c"), (a64, "objc.c"), (a64, "bn_test.c")]]
+              (a64, "tramp.S"), (a64, "marshal.c"), (a64, "objc.c"), (a64, "host.c" if a.host else "bn_test.c")]]
     if todo:
         print(f"compiling {len(todo)} chunks here", flush=True)
 
@@ -68,7 +70,15 @@ def main():
         subprocess.run(["rsync", "-az", "-e", a.ssh, a.extra_remote.rstrip("/") + "/", xobj + "/"], check=True)
         cc((os.path.join(extra, "extra_table.c"), os.path.join(OUT, "extra_table.o")))
         objs += sorted(glob.glob(os.path.join(xobj, "*.o"))) + [os.path.join(OUT, "extra_table.o")]
-    subprocess.run(["clang", "-arch", "arm64", *objs, "-lobjc", "-o", exe], check=True)
+    if a.host:
+        exe = os.path.join(os.path.dirname(UNITY), "..", "MacOS", "UnityPlayer-arm64")
+    weak = [f"-Wl,-U,_{n}_{k}" for n in ("extra", "extra2", "extra3", "extra4") for k in ("table", "count")]   # tables a64extra.py may add
+    subprocess.run(["clang", "-arch", "arm64", *objs, "-lobjc", "-framework", "Foundation", *weak, "-o", exe], check=True)
+    if a.host:
+        print(f"built {os.path.normpath(exe)}")
+        if a.run is not None:
+            raise SystemExit(subprocess.run([exe, *a.run]).returncode)
+        return
     args = [UNITY, str(a.n)] + [symbol(s) for s in ("_BN_new", "_BN_set_word", "_BN_mul_word", "_BN_bn2dec")]
     r = subprocess.run([exe, *args], capture_output=True, text=True)
     print(r.stderr.strip())

@@ -14,7 +14,7 @@ extern const insn_test insn_tests[];
 extern const unsigned insn_test_count;
 
 #define BUF 512
-static uint8_t buf_a[2][BUF], buf_b[2][BUF];
+static uint8_t buf_a[2][BUF] __attribute__((aligned(64))), buf_b[2][BUF] __attribute__((aligned(64)));   // same alignment in both processes
 static uint64_t stack_mem[2][512];
 
 // Lifted code built for arm64 can't be compared with the CPU in one process. The x86 harness, with
@@ -162,6 +162,7 @@ int main(int argc, char **argv) {
                 return 2;
             }
             for (int i = 0; i < 16; i++) a.gpr[i] = rebase(a.gpr[i], i);
+            if (strstr(it->text, "cpuid")) continue;    // arm64 reports its own (emulated) CPU
             if (strstr(it->text, "gs:"))                 // thread state differs between processes:
                 a.gpr[RAX] = LD64(rt_gs_base() + (strstr(it->text, "8*rcx") ? 8 : 0));   // this one's slot
 #else

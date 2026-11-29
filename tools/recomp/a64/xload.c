@@ -139,6 +139,8 @@ int x_load(const char *path, x_image *img) {
     const struct mach_header_64 *mh = (const void *)file;
     if (mh->magic != MH_MAGIC_64 || mh->cputype != CPU_TYPE_X86_64) { fprintf(stderr, "[xload] %s: not a thin x86-64 image\n", path); return -1; }
     const struct dyld_info_command *di = NULL;
+    const struct symtab_command *st = NULL;
+    uint64_t linkedit_vm = 0, linkedit_off = 0;
     uint64_t top = 0;
     unsigned nseg = 0;
     const struct load_command *lc = (const void *)(mh + 1);
@@ -146,10 +148,21 @@ int x_load(const char *path, x_image *img) {
         if (lc->cmd == LC_SEGMENT_64) {
             const struct segment_command_64 *sg = (const void *)lc;
             if (nseg < 16) img->seg_addr[nseg++] = sg->vmaddr;
+            if (!strcmp(sg->segname, "__LINKEDIT")) linkedit_vm = sg->vmaddr, linkedit_off = sg->fileoff;
             if (sg->vmaddr + sg->vmsize > top) top = sg->vmaddr + sg->vmsize;
         }
         if (lc->cmd == LC_DYLD_INFO_ONLY || lc->cmd == LC_DYLD_INFO) di = (const void *)lc;
+        if (lc->cmd == LC_SYMTAB) st = (const void *)lc;
     }
+    // The libraries it links, as dyld would load them: the system ones exist natively (the
+    // app's own x86 libraries can't be loaded; their imports stay missing).
+    lc = (const void *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const void *)((const char *)lc + lc->cmdsize))
+        if (lc->cmd == LC_LOAD_DYLIB || lc->cmd == LC_LOAD_WEAK_DYLIB || lc->cmd == LC_REEXPORT_DYLIB) {
+            const char *dl = (const char *)lc + ((const struct dylib_command *)lc)->dylib.name.offset;
+            if (dl[0] == '/' && !dlopen(dl, RTLD_GLOBAL | RTLD_LAZY))
+                fprintf(stderr, "[xload] can't load %s: %s\n", dl, dlerror());
+        }
     uint8_t *base = mmap(NULL, top, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (base == MAP_FAILED) return -1;
     lc = (const void *)(mh + 1);
@@ -164,6 +177,11 @@ int x_load(const char *path, x_image *img) {
         }
     img->base = (uint64_t)(uintptr_t)base;
     img->size = top;
+    if (st && linkedit_vm) {
+        img->symtab = img->base + linkedit_vm + (st->symoff - linkedit_off);
+        img->strtab = img->base + linkedit_vm + (st->stroff - linkedit_off);
+        img->nsyms = st->nsyms;
+    }
     if (!x_marker_base) {                    // marker addresses: a reserved range nothing else uses
         void *m = mmap(NULL, 1 << 24, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
         x_marker_base = (uint64_t)(uintptr_t)m;
@@ -178,5 +196,14 @@ int x_load(const char *path, x_image *img) {
     free(file);
     fprintf(stderr, "[xload] %s at %p: %u function imports (%u not found natively)\n",
             strrchr(path, '/') ? strrchr(path, '/') + 1 : path, base, x_nimports, unresolved);
+    return 0;
+}
+
+#include <mach-o/nlist.h>
+uint64_t x_symbol(const x_image *img, const char *name) {
+    const struct nlist_64 *nl = (const struct nlist_64 *)(uintptr_t)img->symtab;
+    for (uint64_t i = 0; i < img->nsyms; i++)
+        if ((nl[i].n_type & N_TYPE) == N_SECT && !strcmp((const char *)(uintptr_t)(img->strtab + nl[i].n_un.n_strx), name))
+            return img->base + nl[i].n_value;
     return 0;
 }

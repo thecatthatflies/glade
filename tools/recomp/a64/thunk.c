@@ -23,20 +23,28 @@ x_image *a64_main_image;
 
 // Variadic functions and their fixed arguments. Their variadic part needs the format to be known
 // (System V's registers don't say in what order integer and floating-point arguments came).
-static const struct { const char *name; int nfixed; } variadic[] = {
-    {"_printf", 1}, {"_fprintf", 2}, {"_sprintf", 2}, {"_snprintf", 3}, {"_asprintf", 2}, {"_dprintf", 2},
-    {"_sscanf", 2}, {"_fscanf", 2}, {"_scanf", 1}, {"_syslog", 2}, {"_open", 2}, {"_openat", 3}, {"_fcntl", 2},
-    {"_ioctl", 2}, {"_NSLog", 1}, {"_CFStringCreateWithFormat", 3}, {"_execl", 2}, {"_execlp", 2},
-    {"___sprintf_chk", 4}, {"___snprintf_chk", 5}, {"___fprintf_chk", 3}, {"___printf_chk", 2},
+// fmt: the 1-based argument holding a printf format (0: integer arguments only, -1: a scanf format).
+static const struct { const char *name; int nfixed, fmt; } variadic[] = {
+    {"_printf", 1, 1}, {"_fprintf", 2, 2}, {"_sprintf", 2, 2}, {"_snprintf", 3, 3}, {"_asprintf", 2, 2}, {"_dprintf", 2, 2},
+    {"_sscanf", 2, -2}, {"_fscanf", 2, -2}, {"_scanf", 1, -1}, {"_syslog", 2, 2}, {"_open", 2, 0}, {"_openat", 3, 0},
+    {"_fcntl", 2, 0}, {"_ioctl", 2, 0}, {"_execl", 2, 0}, {"_execlp", 2, 0},
+    {"___sprintf_chk", 4, 4}, {"___snprintf_chk", 5, 5}, {"___fprintf_chk", 3, 3}, {"___printf_chk", 2, 2},
+};
+// va_list functions: the 1-based arguments of the format and of the va_list.
+static const struct { const char *name; int fmt, ap; } valist[] = {
+    {"_vprintf", 1, 2}, {"_vfprintf", 2, 3}, {"_vsprintf", 2, 3}, {"_vsnprintf", 3, 4}, {"_vasprintf", 2, 3},
+    {"_vdprintf", 2, 3}, {"_vsyslog", 2, 3}, {"___vsprintf_chk", 4, 5}, {"___vsnprintf_chk", 5, 6},
+    {"_vsscanf", -2, 3}, {"_vfscanf", -2, 3},
 };
 
 void a64_classify(x_import *im) {
     if (!im->fn) { im->kind = IMP_MISSING; return; }
     for (size_t i = 0; i < sizeof variadic / sizeof *variadic; i++)
-        if (!strcmp(im->name, variadic[i].name)) { im->kind = IMP_VARIADIC; im->nfixed = variadic[i].nfixed; return; }
+        if (!strcmp(im->name, variadic[i].name)) { im->kind = IMP_VARIADIC; im->nfixed = variadic[i].nfixed; im->fmt = variadic[i].fmt; return; }
+    for (size_t i = 0; i < sizeof valist / sizeof *valist; i++)
+        if (!strcmp(im->name, valist[i].name)) { im->kind = IMP_VALIST; im->fmt = valist[i].fmt; im->nfixed = valist[i].ap; return; }
     const char *n = im->name + 1;
-    if (!strncmp(n, "v", 1) && (strstr(n, "printf") || strstr(n, "scanf"))) { im->kind = IMP_VALIST; return; }
-    if (strstr(n, "printf_chk") && n[2] == 'v') { im->kind = IMP_VALIST; return; }
+    if (strstr(n, "printf") || strstr(n, "scanf")) { im->kind = IMP_VALIST; im->fmt = 0; return; }   // unknown one: reports itself
     im->kind = IMP_GENERIC;
 }
 
@@ -145,12 +153,101 @@ static int call_objc(cpu_t *c, x_import *im) {
     return 1;
 }
 
+// ---- variadic calls ----------------------------------------------------------------------
+// The kinds of a format's arguments, in order: 'i' (an integer or pointer: an 8-byte slot either
+// way) or 'd' (a double). scanf formats take pointers only.
+static int format_kinds(const char *f, int scanf_, char *kinds, int max) {
+    int n = 0;
+    for (; *f && n < max; f++) {
+        if (*f != '%') continue;
+        f++;
+        if (*f == '%') continue;
+        if (scanf_) {
+            if (*f == '*') { while (*f && !strchr("diouxXeEfgGaAscpn[", *f)) f++; continue; }   // assigned nowhere
+            while (*f && !strchr("diouxXeEfFgGaAscpn[@", *f)) f++;
+            if (*f == '[') { f++; if (*f == ']') f++; while (*f && *f != ']') f++; }
+            kinds[n++] = 'i';
+            continue;
+        }
+        while (*f && strchr("-+ #0'", *f)) f++;
+        if (*f == '*') { kinds[n++] = 'i'; f++; } else while (*f >= '0' && *f <= '9') f++;
+        if (*f == '.') { f++; if (*f == '*') { kinds[n++] = 'i'; f++; } else while (*f >= '0' && *f <= '9') f++; }
+        int longdouble = 0;
+        while (*f && strchr("hlqLjzt", *f)) { if (*f == 'L') longdouble = 1; f++; }
+        if (!*f || n >= max) break;
+        if (strchr("eEfFgGaA", *f)) { if (longdouble) return -1; kinds[n++] = 'd'; }
+        else if (strchr("diouxXcspn@CSDUO", *f)) kinds[n++] = 'i';
+    }
+    return n;
+}
+
+// Fixed arguments in registers as usual; every variadic one in an 8-byte stack slot (Apple). The
+// variadic arguments come from System V's next integer and xmm registers, then its stack area
+// (shared, in order), as the format says, or as integers when there is no format.
+static void call_variadic(cpu_t *c, x_import *im) {
+    a64_regs in, out;
+    memset(&in, 0, sizeof in);
+    uint64_t sp = c->gpr[RSP], sstk = sp + 8;
+    int gi = 0, si = 0;
+    for (int k = 0; k < im->nfixed; k++) in.x[k] = c->gpr[int_regs[gi++]];   // fixed: integers here
+    char kinds[32];
+    int nk;
+    if (im->fmt) {
+        const char *fmt = (const char *)(uintptr_t)in.x[abs(im->fmt) - 1];
+        nk = fmt ? format_kinds(fmt, im->fmt < 0, kinds, 32) : 0;
+        if (nk < 0) unsupported(im, "long double in a format");
+    } else {
+        nk = 6 - gi + 4;                     // integers: what's left in registers, and a few slots
+        memset(kinds, 'i', nk);
+    }
+    for (int k = 0; k < nk; k++) {
+        uint64_t v;
+        if (kinds[k] == 'd') { if (si < 8) memcpy(&v, c->xmm[si++], 8); else { v = LD64(sstk); sstk += 8; } }
+        else if (gi < 6) v = c->gpr[int_regs[gi++]];
+        else { v = LD64(sstk); sstk += 8; }
+        in.stack[in.nstack++] = v;
+    }
+    wrap_args(&in);
+    uint64_t prev = a64_guest_sp();
+    a64_set_guest_sp(sp);
+    a64_call(&in, im->fn, &out);
+    a64_set_guest_sp(prev);
+    c->gpr[RAX] = out.x[0];
+    c->gpr[RDX] = out.x[1];
+    c->gpr[RSP] = sp + 8;
+}
+
+// A System V va_list ({gp_offset, fp_offset, overflow area, register save area}) rewritten as an
+// arm64 one (8-byte slots) by the format; the call is otherwise a plain register copy.
+static void call_valist(cpu_t *c, x_import *im) {
+    if (!im->fmt) unsupported(im, "takes a va_list (format position unknown)");
+    uint64_t args[6];
+    for (int k = 0; k < 6; k++) args[k] = c->gpr[int_regs[k]];
+    const char *fmt = (const char *)(uintptr_t)args[abs(im->fmt) - 1];
+    uint8_t *ap = (uint8_t *)(uintptr_t)args[im->nfixed - 1];
+    char kinds[64];
+    int nk = fmt ? format_kinds(fmt, im->fmt < 0, kinds, 64) : 0;
+    if (nk < 0) unsupported(im, "long double in a format");
+    static __thread uint64_t slots[64];
+    uint32_t gp, fp;
+    memcpy(&gp, ap, 4);
+    memcpy(&fp, ap + 4, 4);
+    uint64_t over = LD64((uint64_t)(uintptr_t)ap + 8), save = LD64((uint64_t)(uintptr_t)ap + 16);
+    for (int k = 0; k < nk; k++) {
+        if (kinds[k] == 'd') { if (fp < 176) { slots[k] = LD64(save + fp); fp += 16; } else { slots[k] = LD64(over); over += 8; } }
+        else if (gp < 48) { slots[k] = LD64(save + gp); gp += 8; }
+        else { slots[k] = LD64(over); over += 8; }
+    }
+    c->gpr[int_regs[im->nfixed - 1]] = (uint64_t)(uintptr_t)slots;
+    call_generic(c, im->fn);
+}
+
 static void call_import(cpu_t *c, x_import *im) {
     im->calls++;
     if (call_objc(c, im)) return;
     if (im->kind == IMP_MISSING) unsupported(im, "no native function of that name");
-    if (im->kind == IMP_VALIST) unsupported(im, "takes a va_list");
-    if (im->kind == IMP_VARIADIC) unsupported(im, "variadic");
+    if (im->kind == IMP_VALIST) { call_valist(c, im); return; }
+    if (im->kind == IMP_VARIADIC) { call_variadic(c, im); return; }
     call_generic(c, im->fn);
 }
 

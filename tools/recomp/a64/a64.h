@@ -9,7 +9,10 @@ typedef struct {
     uint64_t base, size;                     // mapped at base + vmaddr: base is the slide
     uint64_t seg_addr[16];                   // vmaddr of each segment, by index
     uint64_t text_lo, text_hi;               // its code (slid)
+    uint64_t symtab, nsyms, strtab;          // its symbol table, mapped (slid addresses)
 } x_image;
+uint64_t x_symbol(const x_image *img, const char *name);   // a defined symbol's slid address, 0 if none
+int a64_section(const x_image *im, const char *seg, const char *sect, uint64_t *lo, uint64_t *size);
 int x_load(const char *path, x_image *img);
 int x_is_native_code(const void *p);       // in an executable segment of a loaded image
 
@@ -17,7 +20,7 @@ enum { IMP_GENERIC, IMP_VARIADIC, IMP_VALIST, IMP_MISSING };
 typedef struct {
     const char *name;                        // with the leading underscore
     void *fn;                                // the native function (NULL: not found)
-    int kind, nfixed;                        // IMP_*; fixed arguments of a variadic function
+    int kind, nfixed, fmt;                   // IMP_*; fixed arguments (va_list: its position); format position
     uint64_t calls;
 } x_import;
 extern x_import *x_imports;

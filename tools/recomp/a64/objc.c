@@ -105,23 +105,22 @@ static Class make_class(uint64_t xc) {
     return cls;
 }
 
-static int section(const x_image *im, const char *seg, const char *sect, uint64_t *lo, uint64_t *size);
 
 void a64_objc_setup(const x_image *im) {
     img = im;
     uint64_t lo, n;
     unsigned sels = 0, msgs = 0, classes = 0, refs = 0;
-    if (!section(im, "__DATA", "__objc_selrefs", &lo, &n))
+    if (!a64_section(im, "__DATA", "__objc_selrefs", &lo, &n))
         for (uint64_t a = lo; a < lo + n; a += 8, sels++)
             *(uint64_t *)(uintptr_t)a = (uint64_t)(uintptr_t)sel_registerName((const char *)(uintptr_t)*(uint64_t *)(uintptr_t)a);
-    if (!section(im, "__DATA", "__objc_msgrefs", &lo, &n))
+    if (!a64_section(im, "__DATA", "__objc_msgrefs", &lo, &n))
         for (uint64_t a = lo; a < lo + n; a += 16, msgs++)
             *(uint64_t *)(uintptr_t)(a + 8) = (uint64_t)(uintptr_t)sel_registerName((const char *)(uintptr_t)*(uint64_t *)(uintptr_t)(a + 8));
-    if (!section(im, "__DATA", "__objc_classlist", &lo, &n))
+    if (!a64_section(im, "__DATA", "__objc_classlist", &lo, &n))
         for (uint64_t a = lo; a < lo + n; a += 8, classes++) make_class(*(uint64_t *)(uintptr_t)a);
     const char *refsects[] = {"__objc_classrefs", "__objc_superrefs"};
     for (int k = 0; k < 2; k++)
-        if (!section(im, "__DATA", refsects[k], &lo, &n))
+        if (!a64_section(im, "__DATA", refsects[k], &lo, &n))
             for (uint64_t a = lo; a < lo + n; a += 8) {
                 Class cls = lookup_made(*(uint64_t *)(uintptr_t)a);
                 if (cls) { *(uint64_t *)(uintptr_t)a = (uint64_t)(uintptr_t)(void *)cls; refs++; }
@@ -131,7 +130,7 @@ void a64_objc_setup(const x_image *im) {
 
 // ---- sections of the mapped image (from its own load commands, mapped with __TEXT) -------------
 #include <mach-o/loader.h>
-static int section(const x_image *im, const char *seg, const char *sect, uint64_t *lo, uint64_t *size) {
+int a64_section(const x_image *im, const char *seg, const char *sect, uint64_t *lo, uint64_t *size) {
     const struct mach_header_64 *mh = (const struct mach_header_64 *)(uintptr_t)(im->base + im->seg_addr[0]);
     const struct load_command *lc = (const struct load_command *)(mh + 1);
     for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const void *)((const char *)lc + lc->cmdsize)) {

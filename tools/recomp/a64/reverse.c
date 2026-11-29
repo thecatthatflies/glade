@@ -59,7 +59,7 @@ void a64_reverse(uint64_t i, a64_regs *r) {
         sp = (uint64_t)(uintptr_t)pthread_getspecific(own_stack_key);
         if (!sp) {
             uint8_t *st = mmap(NULL, GUEST_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-            sp = (uint64_t)(uintptr_t)st + GUEST_STACK;
+            sp = (uint64_t)(uintptr_t)st + GUEST_STACK - 4096;   // headroom above the first frame
             pthread_setspecific(own_stack_key, (void *)(uintptr_t)sp);
         }
     }

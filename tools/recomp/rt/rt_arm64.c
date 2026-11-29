@@ -12,7 +12,7 @@ const unsigned char *rt_direct_en;
 void (*rt_native_call)(cpu_t *c, uint64_t target);
 
 typedef struct { uint64_t slide, lo, hi; const lifted_entry *table; unsigned count; const unsigned char *enabled; } rt_image;
-static rt_image images[4];
+static rt_image images[8];
 static unsigned nimages;
 
 int rt_add_image(uint64_t slide, const lifted_entry *t, unsigned count, const unsigned char *enabled) {

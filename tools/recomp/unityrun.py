@@ -48,6 +48,7 @@ def main():
     ap.add_argument("image", nargs="?", default=os.path.join(ROOT, "build/WotW.app/Contents/Frameworks/UnityPlayer.dylib"))
     ap.add_argument("--sample", type=int, help="lift a random sample of this many functions")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--c-only", action="store_true", help="only lift (write the C and the table), for building elsewhere")
     a = ap.parse_args()
     m = macho.MachO(a.image)
     funcs = m.functions()
@@ -98,6 +99,8 @@ def main():
         t.write(f"const unsigned patch_count = {len(patch)};\n")
     print(f"{len(funcs)} functions, {len(lifted)} lifted, {len(patch)} to patch, {len(chunk_files)} C files", flush=True)
 
+    if a.c_only:
+        return
     rt = os.path.join(HERE, "rt")
     flags = ["-arch", "x86_64", "-O1", "-w", f"-I{rt}", f"-I{os.path.join(HERE, '..', 'mods')}"]
     srcs = chunk_files + [table, os.path.join(rt, "rt.c"), os.path.join(rt, "call_native_x86.S"), os.path.join(rt, "up_slide.c"), os.path.join(rt, "upmod.c")]
