@@ -43,6 +43,8 @@ def leaf_functions(dll, pe):
         if out and out[-1][1] is None:
             out[-1][1] = va
         i = bisect.bisect_right(starts, va) - 1
+        if cur is not None and mn.startswith("nop"):  # alignment inside a function (a loop's head)
+            continue
         if (i >= 0 and va < funcs[i][1]) or mn in PAD or mn.startswith("nop") or mn in ("(bad)", "<unknown>"):
             if cur is not None:                      # inside a .pdata function, or padding
                 out.append([cur, va])

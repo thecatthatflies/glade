@@ -67,10 +67,44 @@ static void run_initializers(x_image *img, int argc, char **argv) {
 // arm64): ga_slide is set, and its table registered, when the PE loader maps it (thunk.c).
 uint64_t ga_slide;
 static uint64_t pe_preferred;
+
+// The DLL's CRT memset and memmove (hand-written, with jump tables inside the code the lifter can't
+// read) run as the native ones: Windows x64 arguments rcx, rdx, r8; each pops its return address.
+// Registered when the DLL is mapped, before its sections are copied in: each checks on its first
+// call that the bytes there are the function it stands for.
+static const uint8_t sig_memset[16] = {0x4c, 0x8b, 0xd9, 0x0f, 0xb6, 0xd2, 0x49, 0xb9, 1, 1, 1, 1, 1, 1, 1, 1};
+static const uint8_t sig_memmove[16] = {0x4c, 0x8b, 0xd9, 0x4c, 0x8b, 0xd2, 0x49, 0x83, 0xf8, 0x10, 0x76, 0x64, 0x49, 0x83, 0xf8, 0x20};
+#define RVA_MEMSET 0x2ce740
+#define RVA_MEMMOVE 0x2ce2e0
+static void crt_check(int *ok, uint64_t rva, const uint8_t *sig, const char *name) {
+    if (*ok) return;
+    if (memcmp((const void *)(uintptr_t)(pe_preferred + ga_slide + rva), sig, 16)) {
+        fprintf(stderr, "[host] GameAssembly.dll's %s isn't at %#llx (another build of the game?)\n", name, (unsigned long long)rva);
+        abort();
+    }
+    *ok = 1;
+}
+static void w_memset(cpu_t *c) {
+    static int ok;
+    crt_check(&ok, RVA_MEMSET, sig_memset, "memset");
+    memset((void *)(uintptr_t)c->gpr[RCX], (int)(c->gpr[RDX] & 0xff), (size_t)c->gpr[R8]);
+    c->gpr[RAX] = c->gpr[RCX];
+    c->gpr[RSP] += 8;
+}
+static void w_memmove(cpu_t *c) {
+    static int ok;
+    crt_check(&ok, RVA_MEMMOVE, sig_memmove, "memmove");
+    memmove((void *)(uintptr_t)c->gpr[RCX], (const void *)(uintptr_t)c->gpr[RDX], (size_t)c->gpr[R8]);
+    c->gpr[RAX] = c->gpr[RCX];
+    c->gpr[RSP] += 8;
+}
+
 static void pe_mapped(uint64_t base) {
     ga_slide = base - pe_preferred;
     if (g_lifted_table) rt_add_image(ga_slide, g_lifted_table, g_lifted_count, NULL);
     if (gx_lifted_table) rt_add_image(ga_slide, gx_lifted_table, gx_lifted_count, NULL);
+    a64_intercept(base + RVA_MEMSET, w_memset);
+    a64_intercept(base + RVA_MEMMOVE, w_memmove);
     fprintf(stderr, "[host] GameAssembly.dll at %#llx (slide %#llx)\n", (unsigned long long)base, (unsigned long long)ga_slide);
 }
 static void find_pe(const char *macos_dir) {

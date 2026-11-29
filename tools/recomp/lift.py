@@ -332,6 +332,10 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
         return "{ uint64_t t_ = rt_rdtsc(); r0_ = (uint32_t)t_; r2_ = t_ >> 32; }"
     if mn in ("ud2", "hlt"):
         return "__builtin_trap();"
+    if mn == "int" and ops.strip() == "0x29":  # __fastfail(code in ecx): ends the process
+        return "__builtin_trap();"
+    if mn in ("wait", "fwait"):               # x87 exceptions are masked: nothing to wait for
+        return ""
     if mn in ("sfence", "lfence", "mfence"):
         return "__atomic_thread_fence(__ATOMIC_SEQ_CST);"
     if mn in ("vzeroupper", "cld"):          # no ymm state here; the direction flag is always clear
@@ -433,8 +437,8 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
     if mn == "bt":
         d, s = two()
         return f"{{ uint64_t c_ = ({read(d)} >> ({read(s, d.size)} & {d.size * 8 - 1})) & 1; fk = FK_CF; fb = c_; }}"
-    if mn == "ret":
-        if o:
+    if mn == "ret":                           # ret imm16 pops that many more bytes (`ret 0` from MSVC)
+        if o and (o[0].kind != "imm" or o[0].value):
             raise Unsupported("ret imm")
         return "r4_ += 8; goto out;"
     if mn == "call":
@@ -1177,6 +1181,9 @@ def pdata_info(pe):
 TABLE_LOAD = re.compile(r"^(e\w+|r\w+d), dword ptr \[(\w+) \+ 4\*(\w+) \+ (0x[0-9a-f]+)\]$")
 
 
+TABLES = []                                  # find_switches: the [lo, hi) of each table it read
+
+
 def find_switches(insns, pe, start, end):
     """MSVC's switch: cmp idx, N; ja default; lea base, [__ImageBase]; mov r32, [base + 4*idx +
     table rva]; add r, base; jmp r. Returns {jmp va: [targets]}."""
@@ -1200,6 +1207,7 @@ def find_switches(insns, pe, start, end):
                     break
         if load is None or bound is None or bound > 4096:
             continue
+        TABLES.append((pe.base + int(load.group(4), 16), pe.base + int(load.group(4), 16) + 4 * (bound + 1)))
         table = pe.rva_to_off(int(load.group(4), 16))
         if table is None:
             continue
@@ -1244,6 +1252,16 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
             ranges.append((ps, pend))
             insns += disassemble(dll, ps, pend)
         insns.sort()
+    # MSVC can put a switch's jump table inside the function's range, after its code: the sweep
+    # decoded the table as instructions. Those go, and the code after a table is decoded afresh.
+    if pe is not None:
+        TABLES.clear()
+        find_switches(insns, pe, start, end)
+        for lo, hi in sorted(set(TABLES)):
+            for a0, a1 in ranges:
+                if a0 < lo < a1:
+                    insns = [x for x in insns if not lo <= x[0] < a1] + (disassemble(dll, hi, a1) if hi < a1 else [])
+                    insns.sort()
     # Where each instruction ends (the return address of a call): the next instruction in the same
     # piece, else the piece's end. Taken before the trailing int3 padding is dropped: a function
     # ending in a call that never returns has its return address on the int3 after it, and the
