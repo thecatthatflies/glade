@@ -376,8 +376,9 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
         (t,) = o if o else (None,)
         tgt = re.match(r"0x([0-9a-f]+)", ops.strip())
         texpr = absolute(int(tgt.group(1), 16)) if tgt else read(t, 8)
+        mark = f"/*D:{int(tgt.group(1), 16) & (2**64 - 1):x}*/" if tgt else ""    # see resolve_direct
         return (f"{{ uint64_t t_ = {texpr}; r4_ -= 8; ST64(r4_, {absolute(next_va)}); {SPILL} "
-                f"rt_call(c, t_); {RELOAD} }}")
+                f"{mark}rt_call(c, t_); {RELOAD} }}")
     if mn == "jmp" or (mn.startswith("j") and mn[1:] in CONDS):
         t = re.match(r"0x([0-9a-f]+)", ops.strip())
         if not t:
@@ -400,7 +401,7 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
             # splits code), not a tail call. Running it through rt_call would break the frame.
             raise Unsupported(f"jump to {target:#x}, inside other code")
         if target not in labels:                 # a tail call to another function
-            tail = f"{{ {SPILL} rt_call(c, {absolute(target)}); {RELOAD} goto out; }}"
+            tail = f"{{ {SPILL} /*D:{target:x}*/rt_call(c, {absolute(target)}); {RELOAD} goto out; }}"
             return tail if mn == "jmp" else f"if (CC_{CONDS[mn[1:]]}) {tail}"
         go = f"goto L_{target:x};"
         return go if mn == "jmp" else f"if (CC_{CONDS[mn[1:]]}) {go}"
@@ -782,6 +783,34 @@ PADDING = ("int3", "nop", "data16")
 # absolute address in its lifted code is relative to. None for GameAssembly, which the loader
 # maps at its preferred base.
 SLIDE = [None]
+
+
+def resolve_direct(chunk_files, lifted):
+    """Calls to a known address are lifted as `/*D:target*/rt_call(c, ...)`. Once the whole image
+    is lifted, those whose target was lifted too call it directly, skipping the runtime's lookup,
+    unless the runtime disabled that function (a subset run, or code rewritten at startup): the
+    index is the target's in the sorted lifted table, the same one rt_direct_en is indexed by."""
+    idx = {v: i for i, v in enumerate(sorted(lifted))}
+    pat = re.compile(r"/\*D:([0-9a-f]+)\*/rt_call\(c, (.*?)\);")
+    direct = 0
+    for path in chunk_files:
+        text = open(path).read()
+        used = set()
+
+        def repl(m):
+            nonlocal direct
+            t = int(m.group(1), 16)
+            if t not in idx:
+                return f"rt_call(c, {m.group(2)});"
+            used.add(t)
+            direct += 1
+            return f"if (DIRECT_OK({idx[t]})) f_{t:x}(c); else rt_call(c, {m.group(2)});"
+        text = pat.sub(repl, text)
+        head, _, rest = text.partition("\n")
+        decls = "".join(f"void f_{t:x}(cpu_t *);\n" for t in sorted(used))
+        with open(path, "w") as f:
+            f.write(head + "\n" + decls + rest)
+    return direct
 
 
 def absolute(a):

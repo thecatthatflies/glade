@@ -158,6 +158,10 @@ extern uint64_t rt_entries;                  // entries into lifted code from or
 // The lifted functions: generated, sorted by address.
 typedef struct { uint64_t va; lifted_fn fn; } lifted_entry;
 extern const lifted_entry lifted_table[];
+// Direct calls between lifted functions (lift.resolve_direct) go through this: one byte per
+// lifted_table entry, NULL meaning all enabled. The mod sets it before any lifted code runs.
+extern const unsigned char *rt_direct_en;
+#define DIRECT_OK(i) (!rt_direct_en || rt_direct_en[i])
 extern const unsigned lifted_count;
 // The runtime finds lifted functions through a table it is handed rather than lifted_table
 // itself, so it can live in a library of its own that the lifted code links against (the

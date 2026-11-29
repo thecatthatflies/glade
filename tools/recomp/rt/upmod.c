@@ -110,6 +110,8 @@ void glade_mod_early(const glade_mod_api *api) {
         enabled = malloc(lifted_count);
         for (unsigned k = 0; k < lifted_count; k++) enabled[k] = !changed[k];
     }
+    rt_direct_en = enabled;
+    if (getenv("UNITY_NO_DIRECT")) rt_direct_en = calloc(lifted_count, 1);   // A/B: every call through rt_call
     rt_add_image(up_slide, lifted_table, lifted_count, enabled);
     unsigned lo = 0, hi = patch_count, n = 0;
     if (only) {

@@ -56,6 +56,7 @@ void glade_mod_early(const glade_mod_api *api) {
     if (range || skip || getenv("PATCH_ONLY")) {     // a subset: only it runs lifted, calls included
         enabled = calloc(lifted_count, 1);
         rt_enabled = enabled;
+        rt_direct_en = enabled;
     }
     if (range) { lo = (unsigned)atoi(range); if (strchr(range, ':')) hi = (unsigned)atoi(strchr(range, ':') + 1); }
     if (hi > patch_count) hi = patch_count;

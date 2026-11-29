@@ -88,6 +88,7 @@ def main():
             patch.append(start)
     if f:
         f.close()
+    print(f"{lift.resolve_direct(chunk_files, lifted)} direct calls between lifted functions", flush=True)
     table = os.path.join(OUT, "lifted_table.c")
     with open(table, "w") as t:
         t.write('#include "recomp.h"\n' + "".join(f"void f_{v:x}(cpu_t *);\n" for v in lifted))

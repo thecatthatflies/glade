@@ -170,6 +170,7 @@ def main():
         state["f"].close()
     lifted.sort()
     patch.sort()
+    print(f"{lift.resolve_direct(chunk_files, lifted)} direct calls between lifted functions", flush=True)
     table = os.path.join(out, "lifted_table.c")
     with open(table, "w") as f:
         f.write('#include "recomp.h"\n' + "".join(f"void f_{v:x}(cpu_t *);\n" for v in lifted))
