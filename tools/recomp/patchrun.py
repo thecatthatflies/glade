@@ -98,7 +98,15 @@ def main():
     ap.add_argument("--va", nargs="*", default=[], help="also lift and patch the functions containing these addresses")
     ap.add_argument("--build-only", action="store_true", help="build the mod, don't play")
     ap.add_argument("--only-va", action="store_true", help="lift only the --va functions")
+    ap.add_argument("--c-only", action="store_true", help="only lift (write the C and the table), for building elsewhere")
+    ap.add_argument("--prefix", default="f", help="lifted functions' name prefix (one per image in a link)")
+    ap.add_argument("--slide", help="lift slide-relative, with this variable holding (actual base - preferred base)\n"
+                                    "(arm64: the DLL can't have its preferred base, where the shared cache is)")
+    ap.add_argument("--out", help="output folder (default build/recomp/patchrun)")
     a = ap.parse_args()
+    lift.PREFIX[0] = a.prefix
+    lift.GS[0] = "teb" if a.slide else None  # the arm64 build reads the TEB; the x86 one patches gs loads
+    tname = "" if a.prefix == "f" else f"{a.prefix}_"   # tables: lifted_table, or <prefix>_lifted_table
     pe = fo.PE(a.dll)
     bounds = {pe.base + s: pe.base + e for s, e in pe.funcs}
     if a.all:
@@ -119,7 +127,7 @@ def main():
             want.add(pe.base + f[0])
     starts = sorted(want)
     entries = function_entries(pe)
-    out = os.path.join(ROOT, "build/recomp/patchrun")
+    out = a.out or os.path.join(ROOT, "build/recomp/patchrun")
     os.makedirs(os.path.join(out, "mods"), exist_ok=True)
     for old in os.listdir(out):
         if old.startswith("lifted") and (old.endswith(".c") or old.endswith(".o")):
@@ -135,7 +143,7 @@ def main():
 
     def emit(start, ins):
         try:
-            code = lift.lift_function(a.dll, start, bounds[start], ins, pe)
+            code = lift.lift_function(a.dll, start, bounds[start], ins, pe, slide=a.slide)
         except lift.Unsupported:
             return
         if state["f"] is None or state["size"] >= CHUNK_BYTES:
@@ -143,7 +151,7 @@ def main():
                 state["f"].close()
             chunk_files.append(os.path.join(out, f"lifted_{len(chunk_files):03d}.c"))
             state["f"], state["size"] = open(chunk_files[-1], "w"), 0
-            state["f"].write('#include "recomp.h"\n')
+            state["f"].write('#include "recomp.h"\n' + (f"extern uint64_t {a.slide};\n" if a.slide else ""))
         state["f"].write(code)
         state["size"] += len(code)
         lifted.append(start)
@@ -173,17 +181,20 @@ def main():
     print(f"{lift.resolve_direct(chunk_files, lifted)} direct calls between lifted functions", flush=True)
     table = os.path.join(out, "lifted_table.c")
     with open(table, "w") as f:
-        f.write('#include "recomp.h"\n' + "".join(f"void f_{v:x}(cpu_t *);\n" for v in lifted))
-        f.write("const lifted_entry lifted_table[] = {\n" + "".join(f"  {{0x{v:x}ull, f_{v:x}}},\n" for v in lifted))
-        f.write(f"}};\nconst unsigned lifted_count = {len(lifted)};\n")
-        f.write("const uint64_t patch_list[] = {\n" + "".join(f"  0x{v:x}ull,\n" for v in patch) + "  0};\n")
-        f.write(f"const unsigned patch_count = {len(patch)};\n")
+        p = a.prefix
+        f.write('#include "recomp.h"\n' + "".join(f"void {p}_{v:x}(cpu_t *);\n" for v in lifted))
+        f.write(f"const lifted_entry {tname}lifted_table[] = {{\n" + "".join(f"  {{0x{v:x}ull, {p}_{v:x}}},\n" for v in lifted))
+        f.write(f"}};\nconst unsigned {tname}lifted_count = {len(lifted)};\n")
+        f.write(f"const uint64_t {tname}patch_list[] = {{\n" + "".join(f"  0x{v:x}ull,\n" for v in patch) + "  0};\n")
+        f.write(f"const unsigned {tname}patch_count = {len(patch)};\n")
     print(f"{len(want)} functions, {len(lifted)} lifted, {len(patch)} to patch, {len(chunk_files)} C files", flush=True)
     for v in a.va:
         f = pe.func_at(int(v, 16) - pe.base)
         st = pe.base + f[0] if f else None
         print(f"  {v}: function {st:#x}, " + ("patched" if st in patch else "lifted, not patchable" if st in lifted else "not lifted"))
 
+    if a.c_only:
+        return
     # Compile in parallel at low priority (the Mac stays usable), then link.
     import concurrent.futures
     rt = os.path.join(HERE, "rt")

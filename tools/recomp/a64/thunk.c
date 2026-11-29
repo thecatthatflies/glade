@@ -10,6 +10,7 @@
 // variadic functions (Apple passes every variadic argument on the stack) and va_list (a struct
 // pointer on x86, a plain pointer here). Those are classified here and handled case by case.
 #include <dlfcn.h>
+#include <mach-o/dyld.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <malloc/malloc.h>
@@ -62,7 +63,7 @@ static const int int_regs[6] = {RDI, RSI, RDX, RCX, R8, R9};
 // block is patched in place, as its layout is the same on both architectures.
 static void *block_isa[3];
 static int in_image_code(uint64_t v) {
-    const x_image *im = a64_main_image;
+    const x_image *im = a64_image_at(v);
     return im && v >= im->text_lo && v < im->text_hi;
 }
 static uint64_t wrap_code(uint64_t v, const char *what) {
@@ -70,10 +71,9 @@ static uint64_t wrap_code(uint64_t v, const char *what) {
     return v;
 }
 static int readable_block(uint64_t v) {
-    const x_image *im = a64_main_image;
     if (!v || (v & 7)) return 0;
-    uint64_t gsp = a64_guest_sp();           // the image, the guest stack in use, or the heap
-    if (im && v - im->base < im->size) return 1;
+    uint64_t gsp = a64_guest_sp();           // an image, the guest stack in use, or the heap
+    if (a64_image_at(v)) return 1;
     if (gsp && v >= gsp && v < gsp + (8u << 20)) return 1;
     return malloc_size((const void *)(uintptr_t)v) >= 32;
 }
@@ -242,8 +242,69 @@ static void call_valist(cpu_t *c, x_import *im) {
     call_generic(c, im->fn);
 }
 
+// ---- the dynamic loader, as the x86 images see it ------------------------------------------
+// They are invisible to dyld here, so: dlopen of GameAssembly.dylib (the bridge, lifted) gives a
+// handle of ours; dlsym finds the x86 images' symbols (and native ones); dladdr names their
+// addresses; the image list has them after the native images.
+#define X86_HANDLE ((uint64_t)0x7838365f696d67ull)   // "x86_img"
+static int call_dyld(cpu_t *c, x_import *im) {
+    const char *n = im->name;
+    uint64_t a0 = c->gpr[RDI], a1 = c->gpr[RSI];
+    uint64_t r;
+    if (!strcmp(n, "_dlopen") && a0 && strstr((const char *)(uintptr_t)a0, "GameAssembly.dylib")) {
+        extern void (*a64_bridge_open)(void) __attribute__((weak));   // the host's (not every program has one)
+        if (!&a64_bridge_open || !a64_bridge_open) return 0;      // no bridge linked in: the native dlopen fails it
+        a64_bridge_open();
+        r = X86_HANDLE;
+    }
+    else if (!strcmp(n, "_dlsym") && (a0 == X86_HANDLE || (r = (uint64_t)(uintptr_t)dlsym((void *)(uintptr_t)a0, (const char *)(uintptr_t)a1)) == 0)) {
+        char us[512];
+        snprintf(us, sizeof us, "_%s", (const char *)(uintptr_t)a1);
+        r = 0;
+        for (unsigned i = 0; i < a64_nimages && !r; i++) r = x_symbol(a64_images[i], us);
+    } else if (!strcmp(n, "_dlsym")) {
+        /* found natively (r set above) */
+    } else if (!strcmp(n, "_dlclose") && a0 == X86_HANDLE) r = 0;
+    else if (!strcmp(n, "_dladdr") && a64_image_at(a0)) {
+        const x_image *xi = a64_image_at(a0);
+        Dl_info *di = (Dl_info *)(uintptr_t)a1;
+        memset(di, 0, sizeof *di);
+        di->dli_fname = xi->path;
+        di->dli_fbase = (void *)(uintptr_t)(xi->base + xi->seg_addr[0]);
+        r = 1;
+    } else if (!strcmp(n, "__dyld_image_count")) r = _dyld_image_count() + a64_nimages;
+    else if (!strncmp(n, "__dyld_get_image_", 17) && a0 >= _dyld_image_count() && a0 - _dyld_image_count() < a64_nimages) {
+        const x_image *xi = a64_images[a0 - _dyld_image_count()];
+        if (strstr(n, "name")) r = (uint64_t)(uintptr_t)xi->path;
+        else if (strstr(n, "header")) r = xi->base + xi->seg_addr[0];
+        else if (strstr(n, "slide")) r = xi->base;
+        else return 0;
+    } else return 0;
+    c->gpr[RAX] = r;
+    c->gpr[RSP] += 8;                        // the callee's ret
+    return 1;
+}
+
+// Memory: x86 code never runs natively here, so executable permission is dropped (an RWX request
+// would be refused). GameAssembly.dll can't have its preferred base on arm64 (the shared cache is
+// there): a mapping asked for at that base is the PE loader's, and where it lands is the slide its
+// lifted code needs (the host registers it then).
+uint64_t a64_pe_preferred;
+void (*a64_pe_mapped)(uint64_t base);
+static void fix_memory_call(cpu_t *c, x_import *im) {
+    const char *n = im->name;
+    if (!strcmp(n, "_mprotect") || !strcmp(n, "_mmap")) c->gpr[RDX] &= ~4ull;   // PROT_EXEC
+}
+
 static void call_import(cpu_t *c, x_import *im) {
     im->calls++;
+    if (call_dyld(c, im)) return;
+    fix_memory_call(c, im);
+    if (!strcmp(im->name, "_mmap") && a64_pe_preferred && c->gpr[RDI] == a64_pe_preferred) {
+        call_generic(c, im->fn);
+        if (c->gpr[RAX] != ~0ull && a64_pe_mapped) a64_pe_mapped(c->gpr[RAX]);
+        return;
+    }
     if (call_objc(c, im)) return;
     if (im->kind == IMP_MISSING) unsupported(im, "no native function of that name");
     if (im->kind == IMP_VALIST) { call_valist(c, im); return; }
@@ -263,8 +324,8 @@ void a64_native_call(cpu_t *c, uint64_t target) {
         }
         // A stub (jmp [rip + slot]) in the image: follow its pointer, bound to an import marker
         // or to lifted code.
-        const x_image *im = a64_main_image;
-        if (im && target - im->base < im->size) {
+        const x_image *im = a64_image_at(target);
+        if (im) {
             const uint8_t *p = (const uint8_t *)(uintptr_t)target;
             if (p[0] == 0xff && p[1] == 0x25) {
                 int32_t rel;
@@ -283,9 +344,9 @@ void a64_native_call(cpu_t *c, uint64_t target) {
         call_generic(c, (void *)(uintptr_t)target);
         return;
     }
-    const x_image *im = a64_main_image;
-    if (im && target - im->base < im->size)
-        fprintf(stderr, "[thunk] call to image+%#llx: not lifted\n", (unsigned long long)(target - im->base));
+    const x_image *im = a64_image_at(target);
+    if (im)
+        fprintf(stderr, "[thunk] call to %s+%#llx: not lifted\n", strrchr(im->path, '/') + 1, (unsigned long long)(target - im->base));
     else
         fprintf(stderr, "[thunk] call to %#llx: neither lifted code nor an import\n", (unsigned long long)target);
     abort();

@@ -9,6 +9,7 @@
 
 const unsigned char *rt_enabled;
 const unsigned char *rt_direct_en;
+const uint64_t *rt_teb_key_ptr;
 void (*rt_native_call)(cpu_t *c, uint64_t target);
 
 typedef struct { uint64_t slide, lo, hi; const lifted_entry *table; unsigned count; const unsigned char *enabled; } rt_image;

@@ -125,6 +125,11 @@ static inline uint64_t rt_rdtsc(void) {
 #endif
 }
 
+// Windows code's gs: the thread's TEB, kept by the loader (teb.c) under a pthread key, whose
+// variable the host points rt_teb_key_ptr at.
+extern const uint64_t *rt_teb_key_ptr;
+#define rt_teb_base() LD64(rt_gs_base() + *rt_teb_key_ptr * 8)
+
 // ---- memory -------------------------------------------------------------------------------
 #define LD8(a)  (*(const uint8_t *)(uintptr_t)(a))
 #define LD16(a) ({ uint16_t _v; memcpy(&_v, (const void *)(uintptr_t)(a), 2); _v; })

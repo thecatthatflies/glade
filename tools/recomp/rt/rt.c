@@ -86,6 +86,7 @@ uint64_t rt_return_fixup(uint64_t rip, uint64_t rsp) {
 // calls between lifted functions, not just for entries from original code.
 const unsigned char *rt_enabled;
 const unsigned char *rt_direct_en;
+const uint64_t *rt_teb_key_ptr;
 
 // The images with lifted code: GameAssembly (set first, by rt_set_table) and any image dyld
 // slides, whose table is keyed by its unslid addresses (rt_add_image).

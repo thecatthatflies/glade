@@ -9,6 +9,7 @@
 // (a64/thunk.c). Weak binds keep the image's own definitions.
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
+#include <mach-o/fixup-chains.h>
 #include <mach-o/loader.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,14 @@
 #include <sys/mman.h>
 
 #include "a64.h"
+
+x_image *a64_images[8];
+unsigned a64_nimages;
+x_image *a64_image_at(uint64_t addr) {
+    for (unsigned i = 0; i < a64_nimages; i++)
+        if (addr - a64_images[i]->base < a64_images[i]->size) return a64_images[i];
+    return NULL;
+}
 
 x_import *x_imports;
 unsigned x_nimports;
@@ -136,8 +145,60 @@ static void run_rebases(x_image *img, const uint8_t *p, const uint8_t *end) {
     }
 }
 
+// Chained fixups (newer toolchains: LC_DYLD_CHAINED_FIXUPS): each page's pointers form a chain
+// through the data itself, each entry a rebase (target address) or a bind (an import index).
+static int run_chained(x_image *img, const uint8_t *file, const struct linkedit_data_command *cf, unsigned *unresolved) {
+    const struct dyld_chained_fixups_header *h = (const void *)(file + cf->dataoff);
+    if (h->fixups_version != 0) return -1;
+    const char *syms = (const char *)h + h->symbols_offset;
+    const uint8_t *imports = (const uint8_t *)h + h->imports_offset;
+    const struct dyld_chained_starts_in_image *si = (const void *)((const uint8_t *)h + h->starts_offset);
+    for (uint32_t sg = 0; sg < si->seg_count; sg++) {
+        if (!si->seg_info_offset[sg]) continue;
+        const struct dyld_chained_starts_in_segment *ss = (const void *)((const uint8_t *)si + si->seg_info_offset[sg]);
+        if (ss->pointer_format != DYLD_CHAINED_PTR_64 && ss->pointer_format != DYLD_CHAINED_PTR_64_OFFSET) {
+            fprintf(stderr, "[xload] chained pointer format %u?\n", ss->pointer_format);
+            return -1;
+        }
+        for (uint16_t pg = 0; pg < ss->page_count; pg++) {
+            uint16_t start = ss->page_start[pg];
+            if (start == DYLD_CHAINED_PTR_START_NONE) continue;
+            uint64_t addr = ss->segment_offset + (uint64_t)pg * ss->page_size + start;
+            for (;;) {
+                uint64_t *slot = (uint64_t *)(uintptr_t)(img->base + addr), v = *slot, next;
+                if (v >> 63) {                                    // bind
+                    const struct dyld_chained_ptr_64_bind *b = (const void *)&v;
+                    uint32_t name_off;
+                    int64_t addend = b->addend;
+                    switch (h->imports_format) {
+                    case DYLD_CHAINED_IMPORT: name_off = ((const struct dyld_chained_import *)imports)[b->ordinal].name_offset; break;
+                    case DYLD_CHAINED_IMPORT_ADDEND: {
+                        const struct dyld_chained_import_addend *ia = &((const struct dyld_chained_import_addend *)imports)[b->ordinal];
+                        name_off = ia->name_offset; addend += ia->addend; break;
+                    }
+                    default: {
+                        const struct dyld_chained_import_addend64 *ia = &((const struct dyld_chained_import_addend64 *)imports)[b->ordinal];
+                        name_off = (uint32_t)ia->name_offset; addend += (int64_t)ia->addend; break;
+                    }
+                    }
+                    next = b->next;
+                    bind_one(img, addr, syms + name_off, addend, 0, unresolved);
+                } else {                                          // rebase: an address in the image
+                    const struct dyld_chained_ptr_64_rebase *r = (const void *)&v;
+                    next = r->next;
+                    *slot = img->base + r->target + ((uint64_t)r->high8 << 56);
+                }
+                if (!next) break;
+                addr += next * 4;
+            }
+        }
+    }
+    return 0;
+}
+
 int x_load(const char *path, x_image *img) {
     memset(img, 0, sizeof *img);
+    img->path = strdup(path);
     FILE *f = fopen(path, "rb");
     if (!f) { perror(path); return -1; }
     fseek(f, 0, SEEK_END);
@@ -150,6 +211,7 @@ int x_load(const char *path, x_image *img) {
     if (mh->magic != MH_MAGIC_64 || mh->cputype != CPU_TYPE_X86_64) { fprintf(stderr, "[xload] %s: not a thin x86-64 image\n", path); return -1; }
     const struct dyld_info_command *di = NULL;
     const struct symtab_command *st = NULL;
+    const struct linkedit_data_command *chained = NULL;
     uint64_t linkedit_vm = 0, linkedit_off = 0;
     uint64_t top = 0;
     unsigned nseg = 0;
@@ -163,6 +225,7 @@ int x_load(const char *path, x_image *img) {
         }
         if (lc->cmd == LC_DYLD_INFO_ONLY || lc->cmd == LC_DYLD_INFO) di = (const void *)lc;
         if (lc->cmd == LC_SYMTAB) st = (const void *)lc;
+        if (lc->cmd == LC_DYLD_CHAINED_FIXUPS) chained = (const void *)lc;
     }
     // The libraries it links, as dyld would load them: the system ones exist natively (the
     // app's own x86 libraries can't be loaded; their imports stay missing).
@@ -196,7 +259,8 @@ int x_load(const char *path, x_image *img) {
         void *m = mmap(NULL, 1 << 24, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
         x_marker_base = (uint64_t)(uintptr_t)m;
     }
-    unsigned unresolved = 0;
+    unsigned unresolved = 0, before = x_nimports;
+    if (chained && run_chained(img, file, chained, &unresolved)) return -1;
     if (di) {
         run_rebases(img, file + di->rebase_off, file + di->rebase_off + di->rebase_size);
         run_binds(img, file + di->bind_off, file + di->bind_off + di->bind_size, 0, 0, &unresolved);
@@ -204,8 +268,9 @@ int x_load(const char *path, x_image *img) {
         run_binds(img, file + di->weak_bind_off, file + di->weak_bind_off + di->weak_bind_size, 0, 1, &unresolved);
     }
     free(file);
-    fprintf(stderr, "[xload] %s at %p: %u function imports (%u not found natively)\n",
-            strrchr(path, '/') ? strrchr(path, '/') + 1 : path, base, x_nimports, unresolved);
+    if (a64_nimages < 8) a64_images[a64_nimages++] = img;
+    fprintf(stderr, "[xload] %s at %p: %u new function imports (%u binds not found natively)\n",
+            strrchr(path, '/') ? strrchr(path, '/') + 1 : path, base, x_nimports - before, unresolved);
     return 0;
 }
 

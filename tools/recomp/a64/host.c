@@ -13,7 +13,13 @@
 
 #include "a64.h"
 
-uint64_t up_slide;                           // the lifted code's slide
+uint64_t up_slide;                           // UnityPlayer's lifted code's slide
+uint64_t br_slide;                           // the bridge's (GameAssembly.dylib, x86, lifted too)
+extern const lifted_entry b_lifted_table[] __attribute__((weak));   // the bridge's lifted code
+extern const unsigned b_lifted_count __attribute__((weak));
+extern const lifted_entry g_lifted_table[] __attribute__((weak));   // GameAssembly.dll's (absolute addresses)
+extern const unsigned g_lifted_count __attribute__((weak));
+void (*a64_bridge_open)(void);               // thunk.c calls it on the first dlopen of the bridge
 // More tables for the same image, if linked (tools/recomp/a64extra.py).
 #define MORE(n) extern const lifted_entry n##_table[] __attribute__((weak)); extern const unsigned n##_count __attribute__((weak));
 MORE(extra) MORE(extra2) MORE(extra3) MORE(extra4)
@@ -42,7 +48,59 @@ static uint64_t lcall(uint64_t fn, const uint64_t *args, int n) {
     return c.gpr[RAX];
 }
 
+static void run_initializers(x_image *img, int argc, char **argv) {
+    uint64_t lo, size;
+    if (a64_section(img, "__DATA", "__mod_init_func", &lo, &size)) return;
+    uint64_t args[4] = {(uint64_t)argc, (uint64_t)(uintptr_t)argv, (uint64_t)(uintptr_t)*_NSGetEnviron(), 0};
+    unsigned k = 0;
+    for (uint64_t a = lo; a < lo + size; a += 8, k++) {
+        uint64_t fn = *(uint64_t *)(uintptr_t)a;
+        if (getenv("GLADE_A64_TRACE")) fprintf(stderr, "[host] initializer %u: %#llx\n", k, (unsigned long long)(fn - img->base));
+        lcall(fn, args, 4);
+    }
+    fprintf(stderr, "[host] %s: ran %u static initializers\n", strrchr(img->path, '/') + 1, k);
+}
+
+// GameAssembly.dll's lifted code is slide-relative (its preferred base is the shared cache's on
+// arm64): ga_slide is set, and its table registered, when the PE loader maps it (thunk.c).
+uint64_t ga_slide;
+static uint64_t pe_preferred;
+static void pe_mapped(uint64_t base) {
+    ga_slide = base - pe_preferred;
+    if (g_lifted_table) rt_add_image(ga_slide, g_lifted_table, g_lifted_count, NULL);
+    fprintf(stderr, "[host] GameAssembly.dll at %#llx (slide %#llx)\n", (unsigned long long)base, (unsigned long long)ga_slide);
+}
+static void find_pe(const char *macos_dir) {
+    extern uint64_t a64_pe_preferred;
+    extern void (*a64_pe_mapped)(uint64_t);
+    char path[4200];
+    snprintf(path, sizeof path, "%s/../Frameworks/GameAssembly.dll", macos_dir);
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    uint8_t h[1024];
+    size_t n = fread(h, 1, sizeof h, f);
+    fclose(f);
+    uint32_t pe;
+    memcpy(&pe, h + 0x3c, 4);
+    if (n < 1024 || pe + 24 + 64 > n || memcmp(h + pe, "PE\0\0", 4)) return;
+    memcpy(&pe_preferred, h + pe + 24 + 24, 8);      // PE32+ optional header: ImageBase
+    a64_pe_preferred = pe_preferred;
+    a64_pe_mapped = pe_mapped;
+}
+
+static x_image bridge;
+static int g_argc;
+static char **g_argv;
+static void open_bridge(void) {              // what dyld does when Unity dlopens the bridge
+    static int done;
+    if (done || !bridge.base) return;
+    done = 1;
+    a64_objc_setup(&bridge);
+    run_initializers(&bridge, g_argc, g_argv);
+}
+
 int main(int argc, char **argv) {
+    g_argc = argc, g_argv = argv;
     char exe[4096];
     uint32_t n = sizeof exe;
     _NSGetExecutablePath(exe, &n);
@@ -61,20 +119,21 @@ int main(int argc, char **argv) {
     uint8_t *st = mmap(NULL, MAIN_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     main_stack_top = (uint64_t)(uintptr_t)st + MAIN_STACK - 4096;   // headroom: thunks read the slots above a frame
 
-    a64_objc_setup(&img);
-
-    // Static initializers, as dyld runs them: (argc, argv, envp, apple, program vars).
-    uint64_t lo, size;
-    if (!a64_section(&img, "__DATA", "__mod_init_func", &lo, &size)) {
-        uint64_t args[4] = {(uint64_t)argc, (uint64_t)(uintptr_t)argv, (uint64_t)(uintptr_t)*_NSGetEnviron(), 0};
-        unsigned k = 0;
-        for (uint64_t a = lo; a < lo + size; a += 8, k++) {
-            uint64_t fn = *(uint64_t *)(uintptr_t)a;
-            if (getenv("GLADE_A64_TRACE")) fprintf(stderr, "[host] initializer %u: %#llx\n", k, (unsigned long long)(fn - img.base));
-            lcall(fn, args, 4);
+    // The bridge (GameAssembly.dylib, x86) and GameAssembly.dll's lifted code, if linked in.
+    if (b_lifted_table) {
+        snprintf(path, sizeof path, "%s/../Frameworks/GameAssembly.dylib", dirname(exe));
+        if (!x_load(path, &bridge)) {
+            br_slide = bridge.base;
+            extern const uint64_t *rt_teb_key_ptr;   // Windows code's gs: the bridge's TEB key (teb.c)
+            rt_teb_key_ptr = (const uint64_t *)(uintptr_t)x_symbol(&bridge, "_teb_key");
+            rt_add_image(bridge.base, b_lifted_table, b_lifted_count, NULL);
+            a64_bridge_open = open_bridge;
         }
-        fprintf(stderr, "[host] ran %u static initializers\n", k);
     }
+    find_pe(dirname(exe));
+
+    a64_objc_setup(&img);
+    run_initializers(&img, argc, argv);     // as dyld runs them: (argc, argv, envp, apple)
 
     uint64_t player_main = x_symbol(&img, "__Z10PlayerMainiPPKc");
     if (!player_main) { fprintf(stderr, "[host] no PlayerMain\n"); return 2; }

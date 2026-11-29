@@ -49,7 +49,14 @@ def main():
     ap.add_argument("--sample", type=int, help="lift a random sample of this many functions")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--c-only", action="store_true", help="only lift (write the C and the table), for building elsewhere")
+    ap.add_argument("--slide", default="up_slide", help="the variable holding the image's slide")
+    ap.add_argument("--prefix", default="f", help="lifted functions' name prefix (one per image in a link)")
+    ap.add_argument("--out", help="output folder (default build/recomp/unityrun)")
     a = ap.parse_args()
+    global OUT
+    OUT = a.out or OUT
+    lift.PREFIX[0] = a.prefix
+    tname = "" if a.prefix == "f" else f"{a.prefix}_"   # tables: lifted_table, or <prefix>_lifted_table
     m = macho.MachO(a.image)
     funcs = m.functions()
     if a.sample:
@@ -70,7 +77,7 @@ def main():
     lifted, patch, chunk_files, f, size = [], [], [], None, 0
     for start, end in funcs:
         try:
-            code = lift.lift_function(m.path, start, end, insns.get(start), slide="up_slide", image=m)
+            code = lift.lift_function(m.path, start, end, insns.get(start), slide=a.slide, image=m)
         except lift.Unsupported:
             continue
         if f is None or size >= CHUNK_BYTES:
@@ -78,7 +85,7 @@ def main():
                 f.close()
             chunk_files.append(os.path.join(OUT, f"lifted_{len(chunk_files):03d}.c"))
             f, size = open(chunk_files[-1], "w"), 0
-            f.write('#include "recomp.h"\nextern uint64_t up_slide;\n')
+            f.write(f'#include "recomp.h"\nextern uint64_t {a.slide};\n')
         f.write(code)
         size += len(code)
         lifted.append(start)
@@ -92,11 +99,12 @@ def main():
     print(f"{lift.resolve_direct(chunk_files, lifted)} direct calls between lifted functions", flush=True)
     table = os.path.join(OUT, "lifted_table.c")
     with open(table, "w") as t:
-        t.write('#include "recomp.h"\n' + "".join(f"void f_{v:x}(cpu_t *);\n" for v in lifted))
-        t.write("const lifted_entry lifted_table[] = {\n" + "".join(f"  {{0x{v:x}ull, f_{v:x}}},\n" for v in lifted))
-        t.write(f"}};\nconst unsigned lifted_count = {len(lifted)};\n")
-        t.write("const uint64_t patch_list[] = {\n" + "".join(f"  0x{v:x}ull,\n" for v in patch) + "  0};\n")
-        t.write(f"const unsigned patch_count = {len(patch)};\n")
+        p = a.prefix
+        t.write('#include "recomp.h"\n' + "".join(f"void {p}_{v:x}(cpu_t *);\n" for v in lifted))
+        t.write(f"const lifted_entry {tname}lifted_table[] = {{\n" + "".join(f"  {{0x{v:x}ull, {p}_{v:x}}},\n" for v in lifted))
+        t.write(f"}};\nconst unsigned {tname}lifted_count = {len(lifted)};\n")
+        t.write(f"const uint64_t {tname}patch_list[] = {{\n" + "".join(f"  0x{v:x}ull,\n" for v in patch) + "  0};\n")
+        t.write(f"const unsigned {tname}patch_count = {len(patch)};\n")
     print(f"{len(funcs)} functions, {len(lifted)} lifted, {len(patch)} to patch, {len(chunk_files)} C files", flush=True)
 
     if a.c_only:

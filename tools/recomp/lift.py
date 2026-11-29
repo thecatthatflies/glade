@@ -180,7 +180,9 @@ def parse_operand(text, next_va):
         size = SIZES.get(m.group(1), 0) if m.group(1) != "xmmword" else 16
         if m.group(2) == "fs":
             raise Unsupported("segment fs")
-        gs = m.group(2) == "gs"              # macOS: the thread's TSD array (pthread keys)
+        gs = m.group(2) == "gs"
+        if gs and not GS[0]:
+            raise Unsupported("segment gs")
         terms, disp = [], 0
         for part in re.split(r"\s*([+-])\s*", m.group(3)):
             terms.append(part)
@@ -212,7 +214,7 @@ def parse_operand(text, next_va):
             if gs:
                 raise Unsupported("gs with rip")
             return Operand("mem", size, addr=absolute(next_va + disp))
-        parts = ["rt_gs_base()"] if gs else []
+        parts = [{"tsd": "rt_gs_base()", "teb": "rt_teb_base()"}[GS[0]]] if gs else []
         if base is not None:
             parts.append(r(base))
         if index is not None:
@@ -1081,6 +1083,12 @@ PADDING = ("int3", "nop", "data16")
 SLIDE = [None]
 
 
+PREFIX = ["f"]      # lifted functions are named <prefix>_<address> (one prefix per image in a link)
+# What gs: points at: "tsd" (macOS: the thread's pthread TSD array), "teb" (Windows code: the
+# thread's TEB, which the loader keeps under a pthread key), or None (not lifted).
+GS = ["tsd"]
+
+
 def resolve_direct(chunk_files, lifted):
     """Calls to a known address are lifted as `/*D:target*/rt_call(c, ...)`. Once the whole image
     is lifted, those whose target was lifted too call it directly, skipping the runtime's lookup,
@@ -1100,10 +1108,10 @@ def resolve_direct(chunk_files, lifted):
                 return f"rt_call(c, {m.group(2)});"
             used.add(t)
             direct += 1
-            return f"if (DIRECT_OK({idx[t]})) f_{t:x}(c); else rt_call(c, {m.group(2)});"
+            return f"if (DIRECT_OK({idx[t]})) {PREFIX[0]}_{t:x}(c); else rt_call(c, {m.group(2)});"
         text = pat.sub(repl, text)
         head, _, rest = text.partition("\n")
-        decls = "".join(f"void f_{t:x}(cpu_t *);\n" for t in sorted(used))
+        decls = "".join(f"void {PREFIX[0]}_{t:x}(cpu_t *);\n" for t in sorted(used))
         with open(path, "w") as f:
             f.write(head + "\n" + decls + rest)
     return direct
@@ -1280,7 +1288,7 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
     regs = ", ".join(f"r{i}_ = c->gpr[{i}]" for i in range(16))
     store = SPILL
     xmm = "; ".join(f"memcpy(&x{i}_, c->xmm[{i}], 16)" for i in range(16))
-    return (f"void f_{start:x}(cpu_t *c) {{\n"
+    return (f"void {PREFIX[0]}_{start:x}(cpu_t *c) {{\n"
             + (f"  const uint64_t S_ = {slide};\n" if slide else "") +
             f"  uint64_t {regs};\n"
             f"  xmm_t {', '.join(f'x{i}_' for i in range(16))}; {xmm};\n"

@@ -6,6 +6,7 @@
 #include "recomp.h"
 
 typedef struct {
+    const char *path;
     uint64_t base, size;                     // mapped at base + vmaddr: base is the slide
     uint64_t seg_addr[16];                   // vmaddr of each segment, by index
     uint64_t text_lo, text_hi;               // its code (slid)
@@ -43,7 +44,10 @@ int rt_add_image(uint64_t slide, const lifted_entry *t, unsigned count, const un
 
 // Calls from lifted code to addresses with no lifted function (rt_arm64.c's rt_native_call).
 void a64_native_call(cpu_t *c, uint64_t target);
-extern x_image *a64_main_image;              // for naming unlifted functions in errors
+extern x_image *a64_main_image;              // the first x86 image (UnityPlayer)
+extern x_image *a64_images[8];               // every x86 image loaded (xload.c adds them)
+extern unsigned a64_nimages;
+x_image *a64_image_at(uint64_t addr);        // the x86 image holding addr, or NULL
 
 // Native code calling lifted code (reverse.c, tramp.S): a native entry point for lifted target
 // (an address in the image, slid), made once per target.
