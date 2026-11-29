@@ -19,7 +19,8 @@ static unsigned nimages;
 
 int rt_add_image(uint64_t slide, const lifted_entry *t, unsigned count, const unsigned char *enabled) {
     if (nimages == sizeof images / sizeof *images) return -1;
-    images[nimages++] = (rt_image){slide, count ? t[0].va : 1, count ? t[count - 1].va : 0, t, count, enabled};
+    images[nimages] = (rt_image){slide, count ? t[0].va : 1, count ? t[count - 1].va : 0, t, count, enabled};
+    __atomic_store_n(&nimages, nimages + 1, __ATOMIC_RELEASE);
     return 0;
 }
 
@@ -39,13 +40,16 @@ static lifted_fn lookup(uint64_t va);
 // pointers): a per-thread direct-mapped cache in front of the tables. Only found functions are
 // cached, as an image registered later may have one where there was none.
 #define CACHE_BITS 12
-static __thread struct { uint64_t va; lifted_fn fn; } cache[1 << CACHE_BITS];
+// Misses are cached too (calls to imports and native code come through here first), tagged with
+// how many images were registered then: a later image may have a function there.
+static __thread struct { uint64_t va; lifted_fn fn; unsigned gen; } cache[1 << CACHE_BITS];
 
 lifted_fn rt_lookup(uint64_t va) {
     unsigned k = (unsigned)((va ^ (va >> CACHE_BITS) ^ (va >> 2 * CACHE_BITS)) & ((1 << CACHE_BITS) - 1));
-    if (cache[k].va == va && va) return cache[k].fn;
+    unsigned gen = __atomic_load_n(&nimages, __ATOMIC_ACQUIRE);
+    if (cache[k].va == va && va && (cache[k].fn || cache[k].gen == gen)) return cache[k].fn;
     lifted_fn f = lookup(va);
-    if (f) cache[k].va = va, cache[k].fn = f;
+    cache[k].va = va, cache[k].fn = f, cache[k].gen = gen;
     return f;
 }
 

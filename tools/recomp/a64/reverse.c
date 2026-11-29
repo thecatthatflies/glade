@@ -24,8 +24,9 @@ static pthread_key_t guest_sp_key, own_stack_key;   // own_stack: the top of thi
 static pthread_once_t once = PTHREAD_ONCE_INIT;      // guest stack, made on its first entry
 static void make_key(void) { pthread_key_create(&guest_sp_key, NULL); pthread_key_create(&own_stack_key, NULL); }
 
-void a64_set_guest_sp(uint64_t sp) { pthread_once(&once, make_key); pthread_setspecific(guest_sp_key, (void *)(uintptr_t)sp); }
-uint64_t a64_guest_sp(void) { pthread_once(&once, make_key); return (uint64_t)(uintptr_t)pthread_getspecific(guest_sp_key); }
+static __thread uint64_t guest_sp;            // (a thread variable: read and set on every native call)
+void a64_set_guest_sp(uint64_t sp) { guest_sp = sp; }
+uint64_t a64_guest_sp(void) { return guest_sp; }
 
 // Trampolines by (target, types): an open-addressing table of index + 1, read without the lock
 // (a slot is published only once its trampoline is filled in), since native code asks for the

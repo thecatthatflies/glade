@@ -53,6 +53,13 @@ void a64_classify(x_import *im) {
     const char *n = im->name + 1;
     if (strstr(n, "printf") || strstr(n, "scanf")) { im->kind = IMP_VALIST; im->fmt = 0; return; }   // unknown one: reports itself
     im->kind = IMP_GENERIC;
+    im->objc = !strncmp(im->name, "_objc_msgSend", 13);
+    // Blocks are only passed to a few families of C functions; checking every argument of every
+    // other call (memcpy, pthread_*, ...) for one was a good part of a render thread's time.
+    static const char *const block_takers[] = {"dispatch", "_block", "Block", "xpc_", "_os_", "_CF", "_NS", "_IO", "_MTL",
+                                               "_objc", "Handler", "Callback", "Notification", "Audio", "_AU", "_CG", "_GC", "_CV"};
+    for (size_t i = 0; i < sizeof block_takers / sizeof *block_takers; i++)
+        if (strstr(im->name, block_takers[i])) im->may_block = 1;
     // The imports call_import (and what it calls) treats specially, by name: any other generic
     // one is called directly, without those name compares on every call.
     static const char *const special[] = {
@@ -142,7 +149,9 @@ static void wrap_args(a64_regs *in) {
     }
 }
 
-static void call_generic(cpu_t *c, void *fn) {
+static void call_generic_b(cpu_t *c, void *fn, int blocks);
+static void call_generic(cpu_t *c, void *fn) { call_generic_b(c, fn, 1); }
+static void call_generic_b(cpu_t *c, void *fn, int blocks) {
     a64_regs in, out;
     memset(&in, 0, sizeof in);
     for (int i = 0; i < 6; i++) in.x[i] = c->gpr[int_regs[i]];
@@ -155,7 +164,8 @@ static void call_generic(cpu_t *c, void *fn) {
     in.nstack = 6;
     for (int i = 0; i < 6; i++) in.stack[i] = LD64(sp + 24 + 8 * i);
     for (int i = 0; i < 8; i++) memcpy(in.v[i], c->xmm[i], 16);
-    wrap_args(&in);
+    if (blocks) wrap_args(&in);
+    else for (int k = 0; k < 8; k++) in.x[k] = wrap_code(in.x[k], "callback");
     uint64_t prev = a64_guest_sp();          // callbacks from fn continue below this frame
     a64_set_guest_sp(sp);
     a64_call(&in, fn, &out);
@@ -252,13 +262,32 @@ static int call_objc(cpu_t *c, x_import *im) {
     } else if (c->gpr[recv]) {
         cls = object_getClass((id)(uintptr_t)c->gpr[recv]);
     }
-    Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
-    const char *types = m ? method_getTypeEncoding(m) : NULL;
-    void *fn = super ? (strstr(n, "Super2") ? dlsym(RTLD_DEFAULT, "objc_msgSendSuper2") : (void *)objc_msgSendSuper) : (void *)objc_msgSend;
+    static void *super2;
+    if (!super2) super2 = dlsym(RTLD_DEFAULT, "objc_msgSendSuper2");
+    void *fn = super ? (strstr(n, "Super2") ? super2 : (void *)objc_msgSendSuper) : (void *)objc_msgSend;
+    // What a (class, selector) needs is looked up once per thread: its type encoding and whether
+    // it is one of the special kinds below (class_getInstanceMethod and the name checks on every
+    // message were a good share of the render thread's time).
+    enum { K_PLAIN = 1, K_OTHER, K_PRESENT };
+    static __thread struct { Class cls; SEL sel; const char *types; int kind; } mcache[1024];
+    unsigned ck = (unsigned)((((uintptr_t)cls >> 3) ^ ((uintptr_t)sel >> 3) * 31) & 1023);
+    const char *types;
+    if (mcache[ck].cls == cls && mcache[ck].sel == sel && mcache[ck].kind) {
+        types = mcache[ck].types;
+        if (mcache[ck].kind == K_PLAIN && types && !stret) {
+            if (!a64_call_typed(c, fn, types)) return 1;
+        }
+        if (mcache[ck].kind == K_PRESENT) frame_meter();
+    } else {
+        Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
+        types = m ? method_getTypeEncoding(m) : NULL;
+        mcache[ck].cls = cls, mcache[ck].sel = sel, mcache[ck].types = types, mcache[ck].kind = K_OTHER;
+    }
     // A variadic method (stringWithFormat:, appendFormat:, ...): its type encoding has no varargs,
     // which arm64 passes on the stack, laid out by the format (an NSString).
     const char *sname = sel_getName(sel);
-    if (sname[0] == 'p' && !strcmp(sname, "presentDrawable:")) frame_meter();
+    int present = sname[0] == 'p' && !strcmp(sname, "presentDrawable:");
+    if (present && mcache[ck].kind != K_PRESENT) frame_meter();
     size_t sl0 = strlen(sname);
     static const char *const fmt_ends[] = {"WithFormat:", "format:", "appendFormat:", "AppendingFormat:"};
     int is_fmt = 0;
@@ -281,6 +310,8 @@ static int call_objc(cpu_t *c, x_import *im) {
         objc_variadic(c, fn, nfixed, -(int)(strstr(sname, "AndKeys:") ? 2 : 1));
         return 1;
     }
+    if (mcache[ck].cls == cls && mcache[ck].sel == sel)   // nothing special: the cached fast path next time
+        mcache[ck].kind = present ? K_PRESENT : K_PLAIN;
     if (types && !a64_call_typed(c, fn, types)) return 1;
     if (stret) {
         fprintf(stderr, "[thunk] %s %s: no type encoding for a struct result\n", n, sel_getName(sel));
@@ -500,9 +531,11 @@ static int a64_readable(uint64_t a, size_t n) {
 }
 
 static void objc_variadic(cpu_t *c, void *fn, int nfixed, int fmt_arg);
+static int call_objc(cpu_t *c, x_import *im);
 static void call_import(cpu_t *c, x_import *im) {
     im->calls++;
-    if (im->plain) { call_generic(c, im->fn); return; }
+    if (im->plain) { call_generic_b(c, im->fn, im->may_block); return; }
+    if (im->objc && call_objc(c, im)) return;
     // ___chkstk_darwin (____chkstk_darwin as a symbol) probes the stack pages below rsp for a frame of rax bytes and returns with
     // rax unchanged (its own convention, not the ABI's). Guest stacks are allocated up front: just
     // return, keeping rax.

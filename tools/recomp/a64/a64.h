@@ -23,6 +23,8 @@ typedef struct {
     void *fn;                                // the native function (NULL: not found)
     int kind, nfixed, fmt;                   // IMP_*; fixed arguments (va_list: its position); format position
     int plain;                               // nothing special about it: straight to the generic call
+    int objc;                                // objc_msgSend and friends (thunk.c's call_objc)
+    int may_block;                           // could take a block (dispatch, CF/NS, ...): arguments are checked for one
     uint64_t calls;
 } x_import;
 extern x_import *x_imports;

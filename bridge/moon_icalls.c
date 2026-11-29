@@ -19,6 +19,7 @@
 #include <spawn.h>
 #include <unistd.h>
 #include <os/lock.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -608,6 +609,8 @@ static WINAPI float ret_zero_f(void) { return 0; }
 static WINAPI uint64_t ret_zero_u64(void) { return 0; }
 
 // ---- Moon's native verlet animation (not implemented yet) ---------------------------------
+struct playable_handle { void *ptr; uint32_t version; };   // PlayableHandle
+static void verlet_remember(const struct playable_handle *h);
 // The playable is a plain one with one input, which an animation graph passes through: the pose
 // arrives without the verlet secondary motion (cloth, ears, tails) instead of no playable at all,
 // which made the game throw "The Playable is null" every frame.
@@ -618,9 +621,57 @@ static WINAPI u8 verlet_create(void *graph, void *handle) {
     if (!set_inputs) set_inputs = (void (*)(void *, int32_t))bridge_mac_icall("UnityEngine.Playables.PlayableHandle::SetInputCount_Injected");
     if (!create || !create(graph, handle)) return 0;
     if (set_inputs) set_inputs(handle, 1);
+    verlet_remember((const struct playable_handle *)handle);
     return 1;
 }
 static WINAPI int32_t verlet_begin_group(void *h) { (void)h; return 0; }
+
+// The game checks a playable's type before using it (IsPlayableOfType<AnimationVerletPlayable>,
+// through PlayableHandle.GetPlayableType): for the stand-ins above, the engine reports a plain
+// Playable, and the game threw InvalidCastException each frame for each verlet chain. Their
+// handles (pointer and version) are remembered, and GetPlayableType answers for them.
+typedef struct Il2CppAssembly Il2CppAssembly;   // the bridge's own il2cpp exports (il2cpp_forward.c)
+typedef struct Il2CppClass Il2CppClass;
+const Il2CppAssembly **il2cpp_domain_get_assemblies(const void *domain, size_t *size);
+void *il2cpp_domain_get(void);
+const void *il2cpp_assembly_get_image(const Il2CppAssembly *assembly);
+Il2CppClass *il2cpp_class_from_name(const void *image, const char *namespaze, const char *name);
+const void *il2cpp_class_get_type(Il2CppClass *klass);
+void *il2cpp_type_get_object(const void *type);
+typedef struct playable_handle playable_handle;
+#define NVERLET 4096
+static playable_handle verlet_handles[NVERLET];
+static unsigned nverlet;
+static pthread_mutex_t verlet_lock = PTHREAD_MUTEX_INITIALIZER;
+static void verlet_remember(const struct playable_handle *h) {
+    pthread_mutex_lock(&verlet_lock);
+    for (unsigned i = 0; i < nverlet; i++)
+        if (verlet_handles[i].ptr == h->ptr) { verlet_handles[i].version = h->version; pthread_mutex_unlock(&verlet_lock); return; }
+    if (nverlet < NVERLET) verlet_handles[nverlet++] = *h;
+    pthread_mutex_unlock(&verlet_lock);
+}
+static int verlet_is(const playable_handle *h) {
+    unsigned n = __atomic_load_n(&nverlet, __ATOMIC_ACQUIRE);
+    for (unsigned i = 0; i < n; i++)
+        if (verlet_handles[i].ptr == h->ptr && verlet_handles[i].version == h->version) return 1;
+    return 0;
+}
+static void *(*real_get_playable_type)(const playable_handle *);
+static WINAPI void *ov_get_playable_type(const playable_handle *h) {
+    static void *type_obj;
+    if (h && verlet_is(h)) {
+        if (!type_obj) {
+            size_t n = 0;
+            const Il2CppAssembly **as = il2cpp_domain_get_assemblies(il2cpp_domain_get(), &n);
+            Il2CppClass *k = NULL;
+            for (size_t i = 0; i < n && !k; i++)
+                k = il2cpp_class_from_name(il2cpp_assembly_get_image(as[i]), "UnityEngine.Animations", "AnimationVerletPlayable");
+            if (k) type_obj = il2cpp_type_get_object(il2cpp_class_get_type(k));
+        }
+        if (type_obj) return type_obj;
+    }
+    return real_get_playable_type(h);
+}
 
 // ---- registration -----------------------------------------------------------------------------
 #define E(name, fn) {"UnityEngine." name, (void *)(fn)}
@@ -1801,6 +1852,9 @@ void *moon_wrap_icall(const char *name, void *mac_fn) {
     // object. Moon's NanoProfiler calls both every frame, so report "no timings".
     if (!strcmp(name, "UnityEngine.FrameTimingManager::CaptureFrameTimings")) return (void *)frame_timings_capture;
     if (!strcmp(name, "UnityEngine.FrameTimingManager::GetLatestTimings")) return (void *)frame_timings_latest;
+    if (!strcmp(name, "UnityEngine.Playables.PlayableHandle::GetPlayableType_Injected")) {
+        real_get_playable_type = mac_fn; return (void *)ov_get_playable_type;
+    }
     if (!strcmp(name, "UnityEngine.Renderer::set_enabled")) { real_ren_set_enabled = mac_fn; return (void *)ov_ren_set_enabled; }
     if (!strcmp(name, "UnityEngine.Renderer::get_enabled")) { real_ren_get_enabled = mac_fn; return (void *)ov_ren_get_enabled; }
     return NULL;
