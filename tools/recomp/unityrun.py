@@ -49,7 +49,8 @@ MOON_MAGIC = 0x7a7a6d6f6f6e0000             # a call target the arm64 runtime ma
 def moon_patched(path):
     """A copy of UnityPlayer.dylib with bridge.c's serialization patches made in the file: the
     range check (cmpl $1 -> cmpl $4: generic instances get through), and the generic type check
-    replaced with mov rdi, [r12 + 8]; movabs rax, MOON_MAGIC; call rax; jmp +0x58."""
+    replaced with mov rdi, [r12 + 8]; movabs rax, MOON_MAGIC; call rax; jmp +0x58 (written over the
+    first 22 bytes of the name check, as the bridge writes it)."""
     import struct
     data = bytearray(open(path, "rb").read())
     pat = bytes([0x83, 0xc0, 0xef, 0x83, 0xf8, 0x01])
@@ -64,7 +65,8 @@ def moon_patched(path):
         raise SystemExit("serialization patch 'generic types': code not recognised")
     code = bytes([0x49, 0x8b, 0x7c, 0x24, 0x08, 0x48, 0xb8]) + struct.pack("<Q", MOON_MAGIC) + bytes([0xff, 0xd0, 0xe9])
     code += struct.pack("<i", 0x58 - (0x11 + len(code) + 4))
-    data[p + 0x11:p + 0x58] = code + b"\x90" * (0x58 - 0x11 - len(code))   # the rest: unreachable, nops
+    data[p + 0x11:p + 0x11 + len(code)] = code   # only these bytes, as the bridge does: the stock
+    # code's VALUETYPE/CLASS path jumps to +0x4e (the shared CanTransferTypeAsNestedObject call)
     out = os.path.join(OUT, "UnityPlayer.moon.dylib")
     os.makedirs(OUT, exist_ok=True)
     open(out, "wb").write(bytes(data))

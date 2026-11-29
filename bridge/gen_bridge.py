@@ -89,6 +89,7 @@ def main():
             f"    static {ret} (WINAPI *fp)({plist});",
             f'    if (!fp) fp = bridge_resolve("{name}");',
             "    bridge_enter();",
+            f'    bridge_trace("{name}");',
             f"    {ret_kw}fp({', '.join(names)});",
             "}",
             "",

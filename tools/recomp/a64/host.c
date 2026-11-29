@@ -102,6 +102,8 @@ static void w_memmove(cpu_t *c) {
 }
 
 static void pe_mapped(uint64_t base) {
+    static int once;                         // the first is GameAssembly.dll (plugin DLLs don't load: main)
+    if (once++) return;
     ga_slide = base - pe_preferred;
     if (g_lifted_table) rt_add_image(ga_slide, g_lifted_table, g_lifted_count, NULL);
     if (gx_lifted_table) rt_add_image(ga_slide, gx_lifted_table, gx_lifted_count, NULL);
@@ -152,7 +154,38 @@ static void moon_check(cpu_t *c) {
     f(c);                                    // the call pushed its return address; f's ret pops it
 }
 
+static int readable(uint64_t a, size_t n);
+static const char *cstr(uint64_t p);
 static x_image bridge;
+static const char *watch_names[] = {"_il2cpp_class_from_name", "_il2cpp_runtime_object_init_exception", "_il2cpp_object_new",
+                                    "_il2cpp_class_get_name", "_il2cpp_class_get_flags", "_il2cpp_class_is_interface",
+                                    "_il2cpp_class_is_abstract", "_il2cpp_class_has_attribute", "_il2cpp_type_get_type",
+                                    "_il2cpp_class_is_valuetype", "_il2cpp_class_is_enum", "_il2cpp_field_get_name",
+                                    "_il2cpp_class_is_subclass_of"};
+static unsigned watch_idx[16];
+static const char *klass_name(uint64_t k) {
+    static char buf[160];
+    const char *n = k && readable(k + 0x10, 16) ? cstr(*(const uint64_t *)(uintptr_t)(k + 0x10)) : NULL;
+    const char *ns = k && readable(k + 0x18, 8) ? cstr(*(const uint64_t *)(uintptr_t)(k + 0x18)) : NULL;
+    snprintf(buf, sizeof buf, "%s%s%s", ns ? ns : "", ns && *ns ? "." : "", n ? n : "?");
+    return buf;
+}
+static void watcher(cpu_t *c, unsigned which, int after) {
+    switch (watch_idx[which]) {
+    case 0: if (!after) fprintf(stderr, "[watch] class_from_name(%s, %s)", cstr(c->gpr[RSI]) ? cstr(c->gpr[RSI]) : "", cstr(c->gpr[RDX]) ? cstr(c->gpr[RDX]) : "?");
+            else fprintf(stderr, " -> %#llx %s\n", (unsigned long long)c->gpr[RAX], c->gpr[RAX] ? klass_name(c->gpr[RAX]) : ""); break;
+    case 1: if (!after) fprintf(stderr, "[watch] object_init(%s)\n", klass_name(readable(c->gpr[RDI], 8) ? *(const uint64_t *)(uintptr_t)c->gpr[RDI] : 0)); break;
+    case 2: if (!after) fprintf(stderr, "[watch] object_new(%s)\n", klass_name(c->gpr[RDI])); break;
+    case 11:
+        if (after) fprintf(stderr, "[watch] field %s\n", cstr(c->gpr[RAX]) ? cstr(c->gpr[RAX]) : "?"); break;
+    case 8:
+        if (!after) fprintf(stderr, "[watch] type_get_type("); else fprintf(stderr, ") -> %#llx\n", (unsigned long long)c->gpr[RAX]); break;
+    default:                                  // f(klass, ...) -> rax
+        if (!after) fprintf(stderr, "[watch] %s(%s", watch_names[watch_idx[which]] + 8, klass_name(c->gpr[RDI]));
+        else fprintf(stderr, ") -> %#llx\n", (unsigned long long)c->gpr[RAX]);
+        break;
+    }
+}
 static int g_argc;
 static char **g_argv;
 static void open_bridge(void) {              // what dyld does when Unity dlopens the bridge
@@ -163,8 +196,69 @@ static void open_bridge(void) {              // what dyld does when Unity dlopen
     run_initializers(&bridge, g_argc, g_argv);
 }
 
+// A native crash report for the arm64 player: the fault, the registers, and for each register that
+// points at something that looks like an IL2CPP object, its class name (klass->name at +0x10,
+// namespace at +0x18). The x86 images' own handlers aren't installed (thunk.c).
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <signal.h>
+#include <sys/ucontext.h>
+static x_image *bridge_img;
+static int readable(uint64_t a, size_t n) {
+    mach_vm_address_t addr = a;
+    mach_vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t obj;
+    if (a < 0x10000 || mach_vm_region(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj)) return 0;
+    return addr <= a && a + n <= addr + size && (info.protection & VM_PROT_READ);
+}
+static const char *cstr(uint64_t p) {
+    if (!readable(p, 1)) return NULL;
+    for (int i = 0; i < 80; i++) { if (!readable(p + i, 1)) return NULL; char ch = *(const char *)(uintptr_t)(p + i); if (!ch) return i ? (const char *)(uintptr_t)p : NULL; if (ch < 32 || ch > 126) return NULL; }
+    return NULL;
+}
+static void crash(int sig, siginfo_t *si, void *uc_) {
+    ucontext_t *uc = uc_;
+    fprintf(stderr, "[host] signal %d at pc %#llx, address %p\n", sig, (unsigned long long)uc->uc_mcontext->__ss.__pc, si->si_addr);
+    for (int i = 0; i < 29; i++) {
+        uint64_t v = uc->uc_mcontext->__ss.__x[i];
+        const char *cls = NULL, *ns = NULL;
+        if (readable(v, 8)) {
+            uint64_t k = *(const uint64_t *)(uintptr_t)v;
+            if (readable(k + 0x10, 16)) { cls = cstr(*(const uint64_t *)(uintptr_t)(k + 0x10)); ns = cstr(*(const uint64_t *)(uintptr_t)(k + 0x18)); }
+            if (!cls && readable(v + 0x10, 16)) { cls = cstr(*(const uint64_t *)(uintptr_t)(v + 0x10)); ns = cstr(*(const uint64_t *)(uintptr_t)(v + 0x18)); if (cls) ns = ns ? ns : "", cls = cls; }
+        }
+        fprintf(stderr, "  x%-2d %#18llx%s%s%s%s\n", i, (unsigned long long)v, cls ? "  " : "", ns ? ns : "", ns && *ns ? "." : "", cls ? cls : "");
+    }
+    if (getenv("GLADE_A64_SLOTS") && a64_main_image && bridge_img) {   // where Unity keeps some il2cpp API pointers
+        static const char *names[] = {"_il2cpp_type_get_type", "_il2cpp_class_get_flags", "_il2cpp_class_is_subclass_of",
+                                      "_il2cpp_class_is_enum", "_il2cpp_class_is_valuetype", "_il2cpp_class_get_type"};
+        for (unsigned n = 0; n < sizeof names / sizeof *names; n++) {
+            uint64_t want = x_symbol(bridge_img, names[n]);
+            for (uint64_t a = a64_main_image->base + 0x1529000; a < a64_main_image->base + a64_main_image->size; a += 8)
+                if (*(const uint64_t *)(uintptr_t)a == want) fprintf(stderr, "[slots] %s at UnityPlayer+%#llx\n", names[n], (unsigned long long)(a - a64_main_image->base));
+        }
+    }
+    signal(sig, SIG_DFL);
+}
+static void install_crash_report(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = crash;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_ONSTACK;
+    static uint8_t altstack[1 << 16];
+    stack_t ss = {.ss_sp = altstack, .ss_size = sizeof altstack};
+    sigaltstack(&ss, NULL);
+    sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGTRAP, &sa, NULL); sigaction(SIGILL, &sa, NULL);
+}
+
 int main(int argc, char **argv) {
+    install_crash_report();
     g_argc = argc, g_argv = argv;
+    // The game's Windows plugins (Wwise, ...) are x86 code that isn't lifted: the bridge gives
+    // them stand-ins instead of loading them (loader/plugins.c).
+    setenv("GLADE_NO_REAL_PLUGINS", "1", 0);
     char exe[4096];
     uint32_t n = sizeof exe;
     _NSGetExecutablePath(exe, &n);
@@ -190,6 +284,7 @@ int main(int argc, char **argv) {
         snprintf(path, sizeof path, "%s/../Frameworks/GameAssembly.dylib", dirname(exe));
         if (!x_load(path, &bridge)) {
             br_slide = bridge.base;
+            bridge_img = &bridge;
             extern const uint64_t *rt_teb_key_ptr;   // Windows code's gs: the bridge's TEB key (teb.c)
             rt_teb_key_ptr = (const uint64_t *)(uintptr_t)x_symbol(&bridge, "_teb_key");
             a64_intercept(x_symbol(&bridge, "_seh_restore_context"), seh_restore);
@@ -201,6 +296,14 @@ int main(int argc, char **argv) {
         }
     }
     find_pe(dirname(exe));
+    if (getenv("GLADE_A64_WATCH") && bridge.base) {         // log some il2cpp API calls
+        extern uint64_t rt_watch[16];
+        extern unsigned rt_nwatch;
+        extern void (*rt_watcher)(cpu_t *, unsigned, int);
+        for (unsigned i = 0; i < sizeof watch_names / sizeof *watch_names; i++)
+            if ((rt_watch[rt_nwatch] = x_symbol(&bridge, watch_names[i]))) watch_idx[rt_nwatch++] = i;
+        rt_watcher = watcher;
+    }
 
     a64_objc_setup(&img);
     run_initializers(&img, argc, argv);     // as dyld runs them: (argc, argv, envp, apple)

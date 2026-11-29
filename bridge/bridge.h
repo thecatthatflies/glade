@@ -17,3 +17,4 @@ void *bridge_resolve(const char *name);
 // Every call from Mac code into the DLL goes through this first: makes sure the calling
 // thread has its fake Windows TEB.
 void bridge_enter(void);
+void bridge_trace(const char *name);         // GLADE_TRACE_IL2CPP

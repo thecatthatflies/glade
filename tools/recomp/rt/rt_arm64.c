@@ -45,7 +45,22 @@ lifted_fn rt_lookup(uint64_t va) {
     return 0;
 }
 
+// Calls to watch (a debugging aid the host sets up): each is logged with its arguments and
+// result by the watcher.
+uint64_t rt_watch[16];
+unsigned rt_nwatch;
+void (*rt_watcher)(cpu_t *c, unsigned which, int after);
+
 void rt_call(cpu_t *c, uint64_t target) {
+    for (unsigned i = 0; i < rt_nwatch; i++)
+        if (rt_watch[i] == target) {
+            uint64_t sp = c->gpr[RSP];
+            rt_watcher(c, i, 0);
+            lifted_fn wf = rt_lookup(target);
+            if (wf) wf(c); else rt_native_call(c, target);
+            if (c->gpr[RSP] == sp + 8) rt_watcher(c, i, 1);
+            return;
+        }
     lifted_fn f = rt_lookup(target);
     if (f) { f(c); return; }
     if (rt_native_call) { rt_native_call(c, target); return; }

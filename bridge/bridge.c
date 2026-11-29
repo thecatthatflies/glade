@@ -353,6 +353,12 @@ void *bridge_resolve(const char *name) {
 }
 
 void bridge_enter(void) { teb_current(); }
+// GLADE_TRACE_IL2CPP=1 logs each il2cpp API call the player makes, by name (to compare runs).
+void bridge_trace(const char *name) {
+    static int on = -1;
+    if (on < 0) on = getenv("GLADE_TRACE_IL2CPP") != NULL;
+    if (on) fprintf(stderr, "[il2cpp] %s\n", name);
+}
 
 // ---- paths: the Mac player passes POSIX paths; the Windows code wants Z:\ paths --------
 static char *win_path(const char *mac) {

@@ -1314,8 +1314,9 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
         clang_switches = find_switches_clang(insns, image, start, end)   # code: drop what the
         tables = [(SWITCH_TABLES[v], SWITCH_TABLES[v] + 4 * len(t)) for v, t in clang_switches.items()]  # sweep made of them
         insns = [x for x in insns if not any(a <= x[0] < b for a, b in tables)]
-        if tables:                           # nothing jumps past the last table: what follows it is
-            lo = max(a for a, _ in tables)   # padding the sweep decoded, not code
+        inside = [a for a, _ in tables if start < a < end]
+        if inside:                           # nothing jumps past the last table: what follows it is
+            lo = max(inside)                 # padding the sweep decoded, not code
             tgts = {int(t.group(1), 16) for _, mn, ops in insns if mn.startswith("j")
                     for t in [re.match(r"0x([0-9a-f]+)", ops)] if t}
             tgts |= {x for ts in clang_switches.values() for x in ts}

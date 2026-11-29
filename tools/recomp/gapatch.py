@@ -5,7 +5,7 @@ chunks for arm64: for a lifter fix that changes functions the main build already
 relifting the whole DLL (whose chunk boundaries would all move). Calls in the new bodies go
 through rt_call (no direct calls), which is only a little slower.
 
-usage: tools/recomp/gapatch.py [--bridge] [--obj DIR] [-j N] VA... | --file LIST   (hex addresses)
+usage: tools/recomp/gapatch.py [--unity | --bridge] [--obj DIR] [-j N] VA... | --file LIST   (hex addresses)
 """
 import argparse
 import glob
@@ -25,6 +25,7 @@ import lift  # noqa: E402
 DLL = os.path.join(ROOT, "build/WotW-test.app/Contents/Frameworks/GameAssembly.dll")
 SRC = os.path.join(ROOT, "build/recomp/garun")
 BRIDGE = os.path.join(ROOT, "build/WotW-test.app/Contents/Frameworks/GameAssembly.dylib")
+UNITY = os.path.join(ROOT, "build/WotW-test.app/Contents/Frameworks/UnityPlayer.dylib")
 
 
 def main():
@@ -34,10 +35,24 @@ def main():
     ap.add_argument("--obj", default=os.path.join(ROOT, "build/recomp/a64/gobj"))
     ap.add_argument("-j", type=int, default=4)
     ap.add_argument("--c-only", action="store_true", help="splice only; print the chunks to rebuild")
+    ap.add_argument("--unity", action="store_true", help="UnityPlayer.dylib (build/recomp/unityrun, from its moon-patched copy)")
     ap.add_argument("--bridge", action="store_true", help="the bridge (GameAssembly.dylib, build/recomp/bridgerun) instead")
     a = ap.parse_args()
     vas = [int(x, 16) for x in a.va] + ([int(x, 16) for x in open(a.file).read().split()] if a.file else [])
-    if a.bridge:
+    if a.unity:
+        import macho
+        import unityrun
+        moon = unityrun.moon_patched(UNITY)
+        img = macho.MachO(moon)
+        src, prefix, slide = os.path.join(ROOT, "build/recomp/unityrun"), "f", "up_slide"
+        bounds = dict(img.functions())
+        if a.obj == ap.get_default("obj"):
+            a.obj = os.path.join(ROOT, "build/recomp/a64/obj")
+        lift.PREFIX[0], lift.GS[0], lift.SSSE3_ONLY[0] = prefix, "tsd", True
+
+        def relift(va):
+            return lift.lift_function(moon, va, bounds[va], None, slide=slide, image=img)
+    elif a.bridge:
         import macho
         img = macho.MachO(BRIDGE)
         src, prefix, slide = os.path.join(ROOT, "build/recomp/bridgerun"), "b", "br_slide"
