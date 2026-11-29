@@ -674,3 +674,15 @@ that differs, a few seconds each):
 - next: a host that boots the player on arm64: run unity's static initializers and objc setup,
   bring up the bridge built for arm64 (and GameAssembly lifted into the same runtime, with
   win64 -> aapcs64 thunks for the loader's shims), then PlayerMain; fix what breaks.
+
+### 2026-11-28: unity's PlayerMain runs on arm64
+`a64/host.c` is the app's main executable for arm64: it loads UnityPlayer.dylib for its lifted
+code, registers its 45 objective-c classes, runs its 588 static initializers and calls
+PlayerMain, all natively. unity's crash reporter initializes and the player gets as far as loading
+il2cpp ("Failed to load il2cpp"): GameAssembly.dylib, the bridge, only exists for x86 so far.
+on the way: variadic imports (apple passes variadic arguments on the stack; printf/scanf families
+ordered by their format, va_list imports rebuilt), x86 symbol variants mapped to the plain arm64
+names, cpuid (an emulated ssse3-level cpu, so unity stays on code paths the lifter covers), xgetbv,
+rdtsc, lahf/sahf, cmpxchg16b, and switch tables whose bounds check is elsewhere.
+next: the bridge built for arm64, with GameAssembly.dll's lifted code in the same runtime and
+win64 -> aapcs64 thunks for the loader's windows shims.
