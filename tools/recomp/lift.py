@@ -279,6 +279,8 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
         return "" if mn != "int3" else "__builtin_trap();"
     if mn in ("ud2", "hlt"):
         return "__builtin_trap();"
+    if mn in ("sfence", "lfence", "mfence"):
+        return "__atomic_thread_fence(__ATOMIC_SEQ_CST);"
     if mn in ("vzeroupper", "cld"):          # no ymm state here; the direction flag is always clear
         return ""
     if mn in ("mov", "movabs"):
@@ -690,6 +692,18 @@ PSHIFT = {"psllw": ("w", "l"), "pslld": ("d", "l"), "psllq": ("q", "l"), "psrlw"
 
 
 def lift_vector_extra(mn, o):
+    if mn in ("pshuflw", "pshufhw"):
+        d, s_, imm = o
+        k, base = imm.value, (0 if mn == "pshuflw" else 4)
+        keep = "q[1]" if mn == "pshuflw" else "q[0]"
+        sets = " ".join(f"x{d.reg}_.w[{base + i}] = a_.w[{base + ((k >> (2 * i)) & 3)}];" for i in range(4))
+        return f"{{ xmm_t a_ = {xget(s_)}; x{d.reg}_.{keep} = a_.{keep}; {sets} }}"
+    m = re.fullmatch(r"pabs([bwd])", mn)
+    if m:
+        lane, slane, n = LANES[m.group(1)]
+        d, s_ = o
+        return (f"{{ xmm_t a_ = {xget(s_)}; " + " ".join(
+            f"x{d.reg}_.{lane}[{i}] = a_.{slane}[{i}] < 0 ? -a_.{slane}[{i}] : a_.{slane}[{i}];" for i in range(n)) + " }")
     if mn in ("movntps", "movntpd", "movntdq"):          # non-temporal stores: plain stores here
         d, s_ = o
         return xset(d, xget(s_))
