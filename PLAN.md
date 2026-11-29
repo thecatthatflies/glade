@@ -627,3 +627,31 @@ that differs, a few seconds each):
   went unhandled: libunwind ends a walk when the pc it steps to has no unwind info, and
   call_native's return address has none. the native unwinder now takes the registers of such a
   step when the recompiled-code fixup knows that return address.
+
+### 2026-11-28: direct calls; lifted code runs on arm64 (roadmap step 5, stage 4 begins)
+- a gameplay session with all of unity lifted (x86, under rosetta) ran without crashing but slower
+  than the original: lifted x86 code compiled back to x86 is still translated by rosetta. a
+  profiler mod (`tools/mods/examples/hitch_profiler.c`: thread_get_state sampling, which works
+  under rosetta where `sample` and instruments don't) showed ~12% of busy time in the runtime's
+  call dispatch and crossings and ~15% submitting metal command buffers.
+- direct calls: calls to a known address whose target was lifted call it directly
+  (`lift.resolve_direct`, 200,161 in unity), guarded by the runtime's enabled bitmap. measured
+  headless, they don't change the big hitch (bootstrap unload: ~4.5 s lifted vs ~1.7 s original):
+  the lifted code itself is the cost. making lifted x86 faster is a dead end; arm64 is the payoff.
+- arm64: the lifted c is portable (a 12 mb unity chunk compiles for arm64 as is). mxcsr is now
+  emulated on fpcr/fpsr (rounding, flush to zero, sticky flags). `rt/rt_arm64.c` is the native
+  runtime (image tables, lookup; calls to code with no lifted version go to a host hook).
+  `insn_test.py --arm64` records what the cpu did on x86 and replays the same random states
+  through the lifted code built for arm64: all 156 cases pass natively.
+- stage 4, what's left (an arm64 process can't run any x86 code, so everything in it is native):
+  1. imports: unityplayer calls 791 imported functions (libc, libc++, objc, metal, coreaudio...).
+     thunks from lifted x86 state to the arm64 call: both abis assign integer and vector argument
+     registers independently, so most are a register copy; struct passing, variadics, stack
+     arguments and objc_msgSend_stret need per-signature handling.
+  2. code pointers that escape to native code (objc method imps from unity's class list, blocks,
+     callbacks, thread entry points) need reverse thunks into lifted code.
+  3. every function lifted: unity's last 4%, GameAssembly's, and the pe plugins (wwise dsp).
+  4. GameAssembly's calls into the loader's windows shims (our c, built for arm64) through
+     win64-to-arm64 thunks; the bridge and loader themselves just build for arm64.
+  5. exceptions: il2cpp's seh emulation and unity's c++ exceptions, over lifted frames.
+  then one arm64 app: lifted unity + lifted GameAssembly + bridge, no rosetta.

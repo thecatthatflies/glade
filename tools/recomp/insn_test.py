@@ -3,7 +3,9 @@
 own, lifted through the Mach-O front end, and run as the real CPU and as lifted C from the same
 random registers and memory (rt/insn_main.c). No game code is involved.
 
-usage: tools/recomp/insn_test.py [substring]      only the cases containing it
+usage: tools/recomp/insn_test.py [--arm64] [substring]      only the cases containing it
+  --arm64: also build the lifted cases for arm64 and run them natively against what the CPU did
+           (recorded by the x86 run: INSN_RECORD / INSN_REPLAY, 200 trials a case)
 out:   build/recomp/insn_test/
 """
 import os
@@ -69,7 +71,10 @@ CASES = [
 def main():
     import lift
     import macho
-    only = sys.argv[1] if len(sys.argv) > 1 else None
+    args = sys.argv[1:]
+    arm64 = "--arm64" in args
+    args = [x for x in args if x != "--arm64"]
+    only = args[0] if args else None
     os.makedirs(OUT, exist_ok=True)
     asm = os.path.join(OUT, "tests.S")
     with open(asm, "w") as f:
@@ -107,8 +112,21 @@ def main():
     exe = os.path.join(OUT, "insn_test")
     subprocess.run(["clang", "-arch", "x86_64", "-O1", "-w", f"-I{rt}", src, os.path.join(rt, "insn_main.c"),
                     os.path.join(rt, "rt.c"), os.path.join(rt, "call_native_x86.S"), "-o", exe], check=True)
-    r = subprocess.run([exe] + ([only] if only else []), env=dict(os.environ, INSN_LIB=lib))
-    sys.exit(r.returncode)
+    env = dict(os.environ, INSN_LIB=lib)
+    rec = os.path.join(OUT, "cpu_results.bin")
+    if arm64:
+        env.update(INSN_TRIALS=env.get("INSN_TRIALS", "200"), INSN_RECORD=rec)
+    r = subprocess.run([exe] + ([only] if only else []), env=env)
+    if not arm64 or r.returncode not in (0, 1):
+        sys.exit(r.returncode)
+    # Lifted C on arm64: exact float semantics, so no fused multiply-adds.
+    exe64 = os.path.join(OUT, "insn_test_arm64")
+    subprocess.run(["clang", "-arch", "arm64", "-O1", "-w", "-ffp-contract=off", f"-I{rt}", src,
+                    os.path.join(rt, "insn_main.c"), os.path.join(rt, "rt_arm64.c"), "-o", exe64], check=True)
+    print("arm64:", flush=True)
+    env.pop("INSN_RECORD")
+    r64 = subprocess.run([exe64] + ([only] if only else []), env=dict(env, INSN_REPLAY=rec))
+    sys.exit(r.returncode or r64.returncode)
 
 
 if __name__ == "__main__":

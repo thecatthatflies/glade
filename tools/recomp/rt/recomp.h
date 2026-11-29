@@ -25,10 +25,25 @@ static inline uint64_t cvtt_32(double v) { return (v != v || v >= 2147483648.0 |
 // cvtps2dq / cvtss2si / cvtsd2si: rounded by the current mode (MXCSR on x86, nearest by default).
 static inline uint64_t cvtr_32(double v) { double r = __builtin_rint(v); return (r != r || r >= 2147483648.0 || r < -2147483648.0) ? 0x80000000u : (uint32_t)(int32_t)r; }
 static inline uint64_t cvtr_64(double v) { double r = __builtin_rint(v); return (r != r || r >= 9223372036854775808.0 || r < -9223372036854775808.0) ? 0x8000000000000000ull : (uint64_t)(int64_t)r; }
-// stmxcsr / ldmxcsr: the thread's real MXCSR when the lifted code runs on x86.
+// stmxcsr / ldmxcsr: the thread's real MXCSR when the lifted code runs on x86. On arm64, built
+// from FPCR (rounding mode, flush to zero) and FPSR (the sticky exception flags); exceptions stay
+// masked (x86's default; nothing here enables traps).
+#if defined(__aarch64__)
+static inline uint64_t rt_get_fpcr(void) { uint64_t v; __asm__ volatile("mrs %0, fpcr" : "=r"(v)); return v; }
+static inline uint64_t rt_get_fpsr(void) { uint64_t v; __asm__ volatile("mrs %0, fpsr" : "=r"(v)); return v; }
+static inline void rt_set_fpcr(uint64_t v) { __asm__ volatile("msr fpcr, %0" : : "r"(v)); }
+static inline void rt_set_fpsr(uint64_t v) { __asm__ volatile("msr fpsr, %0" : : "r"(v)); }
+#endif
 static inline uint32_t rt_stmxcsr(void) {
 #if defined(__x86_64__)
     return __builtin_ia32_stmxcsr();
+#elif defined(__aarch64__)
+    static const uint8_t rc[4] = {0, 2, 1, 3};         // FPCR RMode (N, +inf, -inf, 0) -> MXCSR RC (N, -inf, +inf, 0)
+    uint64_t cr = rt_get_fpcr(), sr = rt_get_fpsr();
+    uint32_t v = 0x1f80 | (uint32_t)rc[(cr >> 22) & 3] << 13;
+    if (cr & (1u << 24)) v |= 0x8040;                   // FZ flushes inputs and outputs: FTZ + DAZ
+    v |= (sr & 1) | (sr >> 1 & 1) << 2 | (sr >> 2 & 1) << 3 | (sr >> 3 & 1) << 4 | (sr >> 4 & 1) << 5 | (sr >> 7 & 1) << 1;
+    return v;
 #else
     return 0x1f80;
 #endif
@@ -36,6 +51,15 @@ static inline uint32_t rt_stmxcsr(void) {
 static inline void rt_ldmxcsr(uint32_t v) {
 #if defined(__x86_64__)
     __builtin_ia32_ldmxcsr(v);
+#elif defined(__aarch64__)
+    static const uint8_t rm[4] = {0, 2, 1, 3};         // MXCSR RC -> FPCR RMode
+    uint64_t cr = rt_get_fpcr() & ~((3ull << 22) | (1ull << 24));
+    cr |= (uint64_t)rm[(v >> 13) & 3] << 22;
+    if (v & 0x8040) cr |= 1ull << 24;                   // either of FTZ / DAZ: arm64 has one switch
+    rt_set_fpcr(cr);
+    uint64_t sr = rt_get_fpsr() & ~0x9full;
+    sr |= (v & 1) | (v >> 2 & 1) << 1 | (v >> 3 & 1) << 2 | (v >> 4 & 1) << 3 | (v >> 5 & 1) << 4 | (v >> 1 & 1) << 7;
+    rt_set_fpsr(sr);
 #else
     (void)v;
 #endif
