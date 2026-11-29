@@ -146,8 +146,8 @@ int a64_call_typed(cpu_t *c, void *fn, const char *types) {
     unsigned maybe_code = 0;                 // x registers holding a block or a pointer that may be code
     while (*p) {
         ty a;
-        const char *q = skip_quals(p);       // a block ('@?'), a pointer ('^...') or an unknown type ('?')
-        int code_like = (q[0] == '@' && q[1] == '?') || q[0] == '^' || q[0] == '?';
+        const char *q = skip_quals(p);       // a block ('@?'), a function or untyped pointer ('^?', '^v'), unknown ('?')
+        int code_like = (q[0] == '@' && q[1] == '?') || (q[0] == '^' && (q[1] == '?' || q[1] == 'v')) || q[0] == '?';
         p = describe(p, &a);
         if (!a.size) continue;
         uint8_t buf[64] = {0};
