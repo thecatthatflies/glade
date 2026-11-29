@@ -21,7 +21,7 @@ the deep dive: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (every part in detai
 - input: keyboard, plus controllers through macos's gamecontroller framework (xbox, playstation, switch pro, joy-cons; only tested with a simulated pad so far).
 - saves and settings, in `~/Library/Application Support/Glade`.
 - the game's own options: frame rate, vsync, resolution (with proper 16:9, 16:10 and 21:9 choices on mac screens), ultrawide with no letterboxing.
-- an installer and a release dmg that build the app from your copy.
+- an installer that builds the app from your copy. ~~a release dmg~~ (coming once it's released)
 - mods (see below).
 
 not yet: native arm64 (the recompiler already runs real game code, see [PLAN.md](PLAN.md)), and online stuff like leaderboards (it needs an xbox live sign-in we're not faking).
@@ -43,7 +43,7 @@ echo 60 > ~/Library/Application\ Support/Glade/Mods/framecap.txt     # or: echo 
 
 ## install
 
-grab the dmg from the releases page, double-click **install glade.command** and pick your copy of the game. or from a checkout:
+~~grab the dmg from the releases page, double-click **install glade.command** and pick your copy of the game.~~ no dmg on the releases page yet, it'll be there once it's released. for now, from a checkout:
 
 ```sh
 tools/installer/install.sh "/path/to/your/copy"   # the folder with GameAssembly.dll
