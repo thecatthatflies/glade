@@ -6,6 +6,8 @@ glade is an unofficial macos port of the pc version of ori and the will of the w
 
 **status: playable through the intro, title screen, menus and the prologue**, at about 120 fps on an m3 pro under rosetta. still cooking: recompiling the whole game to native arm64 ([PLAN.md](PLAN.md)).
 
+come hang in the discord: https://discord.gg/nQsUk6chER
+
 you need your own copy of the game. this repo has no game code, executables, art, sound or video in it, none. the tools take the files from your install and build the app on your mac, and nothing they build is meant to be shared.
 
 ## how it works
