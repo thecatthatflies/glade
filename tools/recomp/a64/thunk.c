@@ -82,6 +82,9 @@ static int readable_block(uint64_t v) {
     // (on the guest stack: below the frame native code was last called from too, as the
     // arguments are looked at before that is updated for this call)
     if (gsp && v >= gsp - (8u << 20) && v < gsp + (8u << 20)) return 1;
+    // Guest stacks live on their threads' native stacks: anywhere on this thread's stack.
+    uint64_t top = (uint64_t)(uintptr_t)pthread_get_stackaddr_np(pthread_self()), size = pthread_get_stacksize_np(pthread_self());
+    if (v < top && v + 32 <= top && v >= top - size) return 1;
     return malloc_size((const void *)(uintptr_t)v) >= 32;
 }
 static void wrap_args(a64_regs *in);
@@ -91,10 +94,14 @@ static void wrap_block(uint64_t v) {
         block_isa[1] = dlsym(RTLD_DEFAULT, "_NSConcreteGlobalBlock");
         block_isa[2] = dlsym(RTLD_DEFAULT, "_NSConcreteMallocBlock");
     }
+    static int trace = -1;
+    if (trace < 0) trace = getenv("GLADE_A64_TRACE_BLOCKS") != NULL;
     if (!readable_block(v)) return;
     uint64_t *b = (uint64_t *)(uintptr_t)v;
     void *isa = (void *)(uintptr_t)b[0];
     if (isa != block_isa[0] && isa != block_isa[1] && isa != block_isa[2]) return;
+    if (trace) fprintf(stderr, "[block] %#llx: isa %p flags %#x invoke %#llx desc %#llx\n", (unsigned long long)v, isa,
+                       (unsigned)b[1], (unsigned long long)b[2], (unsigned long long)b[3]);
     b[2] = wrap_code(b[2], "block invoke");
     uint32_t flags = (uint32_t)b[1];
     uint64_t *desc = (uint64_t *)(uintptr_t)b[3];
@@ -140,6 +147,50 @@ static void call_generic(cpu_t *c, void *fn) {
 // arguments. x86's _stret variants (result through a hidden pointer, receiver in rsi) and the old
 // message-reference calls (_fixup: rsi points at {imp, sel}) both become arm64's objc_msgSend or
 // objc_msgSendSuper2, which return large results through x8 themselves.
+static int format_kinds(const char *f, int scanf_, char *kinds, int max);
+// objc_msgSend of a variadic method: nfixed integer arguments (self, _cmd, ...), the fmt_arg'th
+// (1-based) an NSString format; the rest in 8-byte stack slots, from System V's registers and
+// stack as the format says.
+static void objc_variadic(cpu_t *c, void *fn, int nfixed, int fmt_arg) {
+    a64_regs in, out;
+    memset(&in, 0, sizeof in);
+    uint64_t sp = c->gpr[RSP], sstk = sp + 8;
+    int gi = 0, si = 0;
+    for (int k = 0; k < nfixed; k++) in.x[k] = gi < 6 ? c->gpr[int_regs[gi++]] : (sstk += 8, LD64(sstk - 8));
+    char kinds[32];
+    int nk = 0;
+    if (fmt_arg > 0) {
+        id f = (id)(uintptr_t)in.x[fmt_arg - 1];
+        const char *fmt = f ? ((const char *(*)(id, SEL))objc_msgSend)(f, sel_registerName("UTF8String")) : NULL;
+        nk = fmt ? format_kinds(fmt, 0, kinds, 32) : 0;
+        if (nk < 0) nk = 0;
+    } else if (in.x[nfixed - 1]) {             // a nil-terminated list (-fmt_arg: items per entry)
+        int g2 = gi;
+        uint64_t s2 = sstk;
+        for (int k = 0; nk < 31; k++) {
+            uint64_t v = g2 < 6 ? c->gpr[int_regs[g2++]] : (s2 += 8, LD64(s2 - 8));
+            kinds[nk++] = 'i';
+            if (!v && (k + 1) % -fmt_arg == 0) break;   // the nil, in an object's place (key, object, ...)
+        }
+    }
+    for (int k = 0; k < nk; k++) {
+        uint64_t v;
+        if (kinds[k] == 'd') { if (si < 8) memcpy(&v, c->xmm[si++], 8); else { v = LD64(sstk); sstk += 8; } }
+        else if (gi < 6) v = c->gpr[int_regs[gi++]];
+        else { v = LD64(sstk); sstk += 8; }
+        in.stack[in.nstack++] = v;
+    }
+    wrap_args(&in);
+    uint64_t prev = a64_guest_sp();
+    a64_set_guest_sp(sp);
+    a64_call(&in, fn, &out);
+    a64_set_guest_sp(prev);
+    c->gpr[RAX] = out.x[0];
+    c->gpr[RDX] = out.x[1];
+    memcpy(c->xmm[0], out.v[0], 16);
+    c->gpr[RSP] = sp + 8;
+}
+
 static int call_objc(cpu_t *c, x_import *im) {
     const char *n = im->name;
     if (strncmp(n, "_objc_msgSend", 13)) return 0;
@@ -158,6 +209,31 @@ static int call_objc(cpu_t *c, x_import *im) {
     Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
     const char *types = m ? method_getTypeEncoding(m) : NULL;
     void *fn = super ? (strstr(n, "Super2") ? dlsym(RTLD_DEFAULT, "objc_msgSendSuper2") : (void *)objc_msgSendSuper) : (void *)objc_msgSend;
+    // A variadic method (stringWithFormat:, appendFormat:, ...): its type encoding has no varargs,
+    // which arm64 passes on the stack, laid out by the format (an NSString).
+    const char *sname = sel_getName(sel);
+    size_t sl0 = strlen(sname);
+    static const char *const fmt_ends[] = {"WithFormat:", "format:", "appendFormat:", "AppendingFormat:"};
+    int is_fmt = 0;
+    for (unsigned i = 0; i < sizeof fmt_ends / sizeof *fmt_ends; i++) {
+        size_t el = strlen(fmt_ends[i]);
+        if (sl0 >= el && !strcmp(sname + sl0 - el, fmt_ends[i]) && (sl0 == el || sname[sl0 - el - 1] != 'l' || i)) is_fmt = 1;
+    }
+    if (!stret && is_fmt) {                  // the format is the last named argument
+        int nfixed = 2;
+        for (const char *q = sname; *q; q++) nfixed += *q == ':';
+        uint64_t f = nfixed <= 6 ? c->gpr[int_regs[nfixed - 1]] : 0;
+        if (f > 0x10000 && !(f & 7)) { objc_variadic(c, fn, nfixed, nfixed); return 1; }
+    }
+    // nil-terminated lists (arrayWithObjects:, dictionaryWithObjectsAndKeys:, ...): the first
+    // object is the last named argument; the rest, up to and with the nil, go on the stack.
+    size_t sl = strlen(sname);
+    if (!stret && sl > 8 && (!strcmp(sname + sl - 8, "Objects:") || !strcmp(sname + sl - 15, "ObjectsAndKeys:"))) {
+        int nfixed = 2;
+        for (const char *q = sname; *q; q++) nfixed += *q == ':';
+        objc_variadic(c, fn, nfixed, -(int)(strstr(sname, "AndKeys:") ? 2 : 1));
+        return 1;
+    }
     if (types && !a64_call_typed(c, fn, types)) return 1;
     if (stret) {
         fprintf(stderr, "[thunk] %s %s: no type encoding for a struct result\n", n, sel_getName(sel));
@@ -376,6 +452,7 @@ static int a64_readable(uint64_t a, size_t n) {
     return addr <= a && a + n <= addr + size && (info.protection & VM_PROT_READ);
 }
 
+static void objc_variadic(cpu_t *c, void *fn, int nfixed, int fmt_arg);
 static void call_import(cpu_t *c, x_import *im) {
     im->calls++;
     // ___chkstk_darwin (____chkstk_darwin as a symbol) probes the stack pages below rsp for a frame of rax bytes and returns with
@@ -383,6 +460,10 @@ static void call_import(cpu_t *c, x_import *im) {
     // return, keeping rax.
     if (!strcmp(im->name, "____chkstk_darwin")) { c->gpr[RSP] += 8; return; }
     if (a64_unwind_import(c, im->name)) return;
+    // C functions with an NSString/CFString format and varargs.
+    if (!strcmp(im->name, "_NSLog")) { objc_variadic(c, im->fn, 1, 1); return; }
+    if (!strcmp(im->name, "_CFStringCreateWithFormat")) { objc_variadic(c, im->fn, 3, 3); return; }
+    if (!strcmp(im->name, "_CFStringAppendFormat")) { objc_variadic(c, im->fn, 3, 3); return; }
     // C functions taking or returning structs, which the two ABIs pass differently (CMTime is 24
     // bytes: memory on x86, by pointer on arm64; CGRect is an HFA on arm64): by type encoding.
     static const struct { const char *name, *types; } c_typed[] = {
@@ -391,6 +472,7 @@ static void call_import(cpu_t *c, x_import *im) {
         {"_CMTimeRangeMake", "{?=" CMT CMT "}" CMT CMT}, {"_CMTimeMake", CMT "qi"}, {"_CMTimeMakeWithSeconds", CMT "di"},
         {"_CMTimeMultiply", CMT CMT "i"}, {"_CMTimeMultiplyByFloat64", CMT CMT "d"}, {"_CMTimeCompare", "i" CMT CMT},
         {"_CMTimeGetSeconds", "d" CMT}, {"_CGRectGetMidX", "d" CGR}, {"_CGRectGetMidY", "d" CGR},
+        {"_CGDisplayBounds", CGR "I"}, {"_CGDisplayScreenSize", "{CGSize=dd}I"},
 #undef CMT
 #undef CGR
     };

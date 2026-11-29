@@ -265,7 +265,7 @@ static void install_crash_report(void) {
     static uint8_t altstack[1 << 16];
     stack_t ss = {.ss_sp = altstack, .ss_size = sizeof altstack};
     sigaltstack(&ss, NULL);
-    sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGTRAP, &sa, NULL); sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGTRAP, &sa, NULL); sigaction(SIGILL, &sa, NULL); sigaction(SIGABRT, &sa, NULL);
 }
 
 int main(int argc, char **argv) {
@@ -320,6 +320,9 @@ int main(int argc, char **argv) {
         rt_watcher = watcher;
     }
 
+    if (getenv("GLADE_A64_TRACE_BLOCKS"))
+        fprintf(stderr, "[block] global block isa in Unity %#llx, native %p (data import, a function marker?)\n",
+                (unsigned long long)*(uint64_t *)(uintptr_t)(img.base + 0x1551DB0), dlsym(RTLD_DEFAULT, "_NSConcreteGlobalBlock"));
     a64_objc_setup(&img);
     run_initializers(&img, argc, argv);     // as dyld runs them: (argc, argv, envp, apple)
 

@@ -1377,7 +1377,8 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
               for t in [re.match(r"0x([0-9a-f]+)", ops)] if t}
         if len(ranges) == 1 and not any(cut <= x < end for x in tg):
             insns = insns[:term[-1] + 1]
-    while insns and insns[-1][1] in PADDING:   # MSVC pads with int3, clang with multi-byte nops
+    while insns and (insns[-1][1] in PADDING or (insns[-1][1], insns[-1][2]) == ("add", "byte ptr [rax], al")):
+        # MSVC pads with int3, clang with multi-byte nops; zeros decode as add byte ptr [rax], al
         insns.pop()
     if not insns:
         raise Unsupported("empty")
