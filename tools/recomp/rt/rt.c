@@ -37,6 +37,26 @@ rt_thread *rt_thread_init(void) {
     return t;
 }
 
+// x86: gs's base isn't readable directly. TSD slot 0 holds pthread_self() and the array sits
+// inside the pthread structure, so the base is the first word of that structure equal to it,
+// checked against a few slots read through gs.
+uint64_t rt_gs_base(void) {
+    rt_thread *t = pthread_getspecific(rt_key);   // cached in the thread's state (no __thread:
+    if (t && t->gs_base) return t->gs_base;       // its lazy allocation can deadlock under the GC)
+    uint64_t self = (uint64_t)(uintptr_t)pthread_self();
+    for (uint64_t *p = (uint64_t *)(uintptr_t)self; p < (uint64_t *)(uintptr_t)(self + 4096); p++) {
+        if (*p != self) continue;
+        int ok = 1;
+        for (unsigned k = 1; k < 8 && ok; k++) {
+            uint64_t v;
+            __asm__ volatile("movq %%gs:(%1), %0" : "=r"(v) : "r"((uint64_t)k * 8));
+            ok = p[k] == v;
+        }
+        if (ok) { if (t) t->gs_base = (uint64_t)(uintptr_t)p; return (uint64_t)(uintptr_t)p; }
+    }
+    __builtin_trap();
+}
+
 // rt_entry's slow path: first lifted code on this thread, or an exception has unwound past calls
 // into original code that lifted code made (their frames, and the lifted frames that made them,
 // are gone; give their side stack back).

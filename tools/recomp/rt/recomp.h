@@ -66,6 +66,15 @@ static inline void rt_ldmxcsr(uint32_t v) {
 }
 static inline uint64_t cvtt_64(double v) { return (v != v || v >= 9223372036854775808.0 || v < -9223372036854775808.0) ? 0x8000000000000000ull : (uint64_t)(int64_t)v; }
 
+// gs: on macOS points at the thread's TSD array, where pthread keys live (Unity inlines
+// pthread_getspecific as gs:[8 * key]). arm64 keeps the same array at TPIDRRO_EL0, and keys made
+// through the native pthread functions index both alike.
+#if defined(__aarch64__)
+static inline uint64_t rt_gs_base(void) { uint64_t v; __asm__("mrs %0, tpidrro_el0" : "=r"(v)); return v & ~7ull; }
+#else
+uint64_t rt_gs_base(void);                   // rt.c
+#endif
+
 // ---- memory -------------------------------------------------------------------------------
 #define LD8(a)  (*(const uint8_t *)(uintptr_t)(a))
 #define LD16(a) ({ uint16_t _v; memcpy(&_v, (const void *)(uintptr_t)(a), 2); _v; })
@@ -171,6 +180,7 @@ typedef struct {                             // field offsets are used by call_n
     uint64_t scratch;                        // 32
     rt_shadow shadow[RT_SHADOW_MAX];         // 40, 32 bytes each
     struct { uint64_t va; lifted_fn fn; } lookup_cache[RT_LOOKUP_CACHE];   // rt_lookup's answers
+    uint64_t gs_base;                        // rt_gs_base's answer (x86)
 } rt_thread;
 rt_thread *rt_thread_init(void);
 // The unwinder's view of a frame that returns into call_native: the original return address.

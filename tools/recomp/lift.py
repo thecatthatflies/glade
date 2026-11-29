@@ -137,8 +137,9 @@ def parse_operand(text, next_va):
     m = MEM.match(t)
     if m:
         size = SIZES.get(m.group(1), 0) if m.group(1) != "xmmword" else 16
-        if m.group(2) in ("fs", "gs"):
-            raise Unsupported(f"segment {m.group(2)}")
+        if m.group(2) == "fs":
+            raise Unsupported("segment fs")
+        gs = m.group(2) == "gs"              # macOS: the thread's TSD array (pthread keys)
         terms, disp = [], 0
         for part in re.split(r"\s*([+-])\s*", m.group(3)):
             terms.append(part)
@@ -167,8 +168,10 @@ def parse_operand(text, next_va):
                 except ValueError:
                     raise Unsupported(f"operand {t!r}")    # data decoded as code (e.g. "r18")
         if rip:
+            if gs:
+                raise Unsupported("gs with rip")
             return Operand("mem", size, addr=absolute(next_va + disp))
-        parts = []
+        parts = ["rt_gs_base()"] if gs else []
         if base is not None:
             parts.append(r(base))
         if index is not None:

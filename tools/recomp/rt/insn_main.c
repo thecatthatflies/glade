@@ -162,6 +162,8 @@ int main(int argc, char **argv) {
                 return 2;
             }
             for (int i = 0; i < 16; i++) a.gpr[i] = rebase(a.gpr[i], i);
+            if (strstr(it->text, "gs:"))                 // thread state differs between processes:
+                a.gpr[RAX] = LD64(rt_gs_base() + (strstr(it->text, "8*rcx") ? 8 : 0));   // this one's slot
 #else
             call_native(&a, fn);                         // the CPU: a real call, its ret pops
             if (rec) { fwrite(&a, sizeof a, 1, rec); fwrite(buf_a[0], BUF, 1, rec); fwrite(buf_b[0], BUF, 1, rec); }

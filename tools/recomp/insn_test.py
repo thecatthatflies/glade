@@ -68,6 +68,7 @@ CASES = [
     "palignr xmm0, xmm1, 0", "palignr xmm0, xmm1, 5", "palignr xmm0, xmm1, 16", "palignr xmm0, xmm1, 20", "palignr xmm2, [rsi], 9",
     "phaddd xmm0, xmm1", "phaddw xmm2, xmm3", "pmaddubsw xmm0, xmm1", "pmaddubsw xmm2, [rdi]",
     "add rax, 1\nrep ret",
+    "mov rax, qword ptr gs:[0]", "mov rcx, 1\nmov rax, qword ptr gs:[8*rcx]",
     "mul cl", "imul cl", "mul byte ptr [rdi]", "imul byte ptr [rsi]",
     "mov ax, 1000\nmov cl, 9\ndiv cl", "mov ax, -1000\nmov cl, 9\nidiv cl",
     "bsf eax, ecx", "bsr eax, ecx", "bsf rax, rdx", "bsr r8, r9", "bsf ax, cx", "mov rcx, 0\nbsf rax, rcx\nsetz dl",
