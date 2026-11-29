@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Relifts some of GameAssembly.dll's functions into the main build's existing chunk files
+(build/recomp/garun, patchrun.py --all --prefix g --slide ga_slide) and rebuilds just those
+chunks for arm64: for a lifter fix that changes functions the main build already has, without
+relifting the whole DLL (whose chunk boundaries would all move). Calls in the new bodies go
+through rt_call (no direct calls), which is only a little slower.
+
+usage: tools/recomp/gapatch.py [--obj DIR] [-j N] VA... | --file LIST   (hex addresses)
+"""
+import argparse
+import glob
+import os
+import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import fieldorder as fo  # noqa: E402
+import lift  # noqa: E402
+
+DLL = os.path.join(ROOT, "build/WotW-test.app/Contents/Frameworks/GameAssembly.dll")
+SRC = os.path.join(ROOT, "build/recomp/garun")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("va", nargs="*")
+    ap.add_argument("--file", help="a file of hex addresses, one per line")
+    ap.add_argument("--obj", default=os.path.join(ROOT, "build/recomp/a64/gobj"))
+    ap.add_argument("-j", type=int, default=4)
+    a = ap.parse_args()
+    vas = [int(x, 16) for x in a.va] + ([int(x, 16) for x in open(a.file).read().split()] if a.file else [])
+    lift.PREFIX[0], lift.GS[0], lift.SSSE3_ONLY[0] = "g", "teb", True
+    pe = fo.PE(DLL)
+    bounds = {pe.base + s: pe.base + e for s, e in pe.funcs}
+    import patchrun
+    patchrun.find_resume_points(DLL, pe, bounds)      # catch continuations, as the main build has
+    where = {}
+    for path in sorted(glob.glob(os.path.join(SRC, "lifted_[0-9]*.c"))):
+        for m in re.finditer(r"^void g_([0-9a-f]+)\(cpu_t \*c\) \{$", open(path).read(), re.M):
+            where[int(m.group(1), 16)] = path
+    todo = {}
+    for va in vas:
+        if va not in where:
+            print(f"{va:#x}: not in the main build (peextra.py lifts it)")
+            continue
+        try:
+            code = lift.lift_function(DLL, va, bounds[va], None, pe, slide="ga_slide")
+        except lift.Unsupported as e:
+            print(f"{va:#x}: {e}: left as it was")
+            continue
+        todo.setdefault(where[va], []).append((va, re.sub(r"/\*D:[0-9a-f]+\*/", "", code)))
+    for path, items in todo.items():
+        text = open(path).read()
+        for va, code in items:
+            head = f"\nvoid g_{va:x}(cpu_t *c) {{\n"
+            i = text.index(head) + 1
+            j = text.index("\n}\n", i) + 3
+            text = text[:i] + code.lstrip("\n").rstrip("\n") + "\n" + text[j:]
+        open(path, "w").write(text)
+        print(f"{os.path.basename(path)}: {len(items)} functions relifted", flush=True)
+    rt = os.path.join(HERE, "rt")
+
+    def cc(src):
+        out = os.path.join(a.obj, os.path.basename(src) + ".o")
+        args = ["-arch", "arm64", "-w", "-ffp-contract=off", f"-I{rt}", "-c", src, "-o", out]
+        try:
+            subprocess.run(["nice", "-n", "5", "clang", "-O1", *args], check=True, timeout=600)
+        except subprocess.TimeoutExpired:
+            print(f"{os.path.basename(src)}: -O1 is taking too long, -O0", flush=True)
+            subprocess.run(["nice", "-n", "5", "clang", "-O0", *args], check=True)
+    with ThreadPoolExecutor(a.j) as ex:
+        list(ex.map(cc, sorted(todo)))
+    print("rebuilt", len(todo), "chunks", flush=True)
+
+
+if __name__ == "__main__":
+    main()

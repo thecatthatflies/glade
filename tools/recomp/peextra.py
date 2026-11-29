@@ -78,6 +78,8 @@ def main():
     lift.GS[0] = "teb"
     lift.SSSE3_ONLY[0] = True                         # arm64: rt_cpuid reports an SSSE3 CPU
     pe = fo.PE(a.dll)
+    import patchrun
+    patchrun.find_resume_points(a.dll, pe, {pe.base + s: pe.base + e for s, e in pe.funcs})   # catch continuations
     leaves = leaf_functions(a.dll, pe)
     entries = lift.pdata_info(pe)[0]
     have = set()

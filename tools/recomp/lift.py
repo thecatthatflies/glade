@@ -1188,6 +1188,7 @@ def pdata_info(pe):
     entries = {pe.base + b for b in ends if b not in parent}
     PDATA[id(pe)] = (entries, pieces)
     return PDATA[id(pe)]
+BYTE_LOAD = re.compile(r"^(e\w+|r\w+d), byte ptr \[(\w+) \+ (\w+) \+ (0x[0-9a-f]+)\]$")
 TABLE_LOAD = re.compile(r"^(e\w+|r\w+d), dword ptr \[(\w+) \+ 4\*(\w+) \+ (0x[0-9a-f]+)\]$")
 
 
@@ -1217,18 +1218,29 @@ def find_switches(insns, pe, start, end):
     for k, (va, mn, ops) in enumerate(insns):
         if mn != "jmp" or ops not in REGS:
             continue
-        load = bound = None
-        for j in range(k - 1, max(-1, k - 12), -1):
+        load = bound = btable = None
+        for j in range(k - 1, max(-1, k - 14), -1):
             pmn, pops = insns[j][1], insns[j][2]
             m = TABLE_LOAD.match(pops) if pmn == "mov" else None
             if m and load is None:
                 load = m
                 idx = m.group(3)
+                continue
+            bm = BYTE_LOAD.match(pops) if pmn == "movzx" and load is not None and btable is None else None
+            if bm and REGS.get(bm.group(1), (None,))[0] == REGS[idx][0]:
+                btable = int(bm.group(4), 16)    # two levels: a byte table indexes the dword table
+                idx = bm.group(3)
             elif load is not None and pmn == "cmp":
                 a, _, b = pops.partition(", ")
                 if a in REGS and REGS[a][0] == REGS[idx][0] and re.fullmatch(r"0x[0-9a-f]+|\d+", b):
                     bound = int(b, 0)
                     break
+        if btable is not None and bound is not None:
+            boff = pe.rva_to_off(btable)
+            if boff is None:
+                continue
+            TABLES.append((pe.base + btable, pe.base + btable + bound + 1))
+            bound = max(pe.d[boff:boff + bound + 1])
         if load is not None and bound is None:   # no bounds check (__assume'd): the table runs while
             off0 = pe.rva_to_off(int(load.group(4), 16))   # its entries land in the function
             if off0 is not None:
