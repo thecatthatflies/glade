@@ -134,6 +134,7 @@ def main():
     ap.add_argument("--out", help="output folder (default build/recomp/patchrun)")
     a = ap.parse_args()
     lift.PREFIX[0] = a.prefix
+    lift.SSSE3_ONLY[0] = bool(a.slide)       # arm64: rt_cpuid reports an SSSE3 CPU
     lift.GS[0] = "teb" if a.slide else None  # the arm64 build reads the TEB; the x86 one patches gs loads
     tname = "" if a.prefix == "f" else f"{a.prefix}_"   # tables: lifted_table, or <prefix>_lifted_table
     pe = fo.PE(a.dll)

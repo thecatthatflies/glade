@@ -17,6 +17,8 @@ uint64_t up_slide;                           // UnityPlayer's lifted code's slid
 uint64_t br_slide;                           // the bridge's (GameAssembly.dylib, x86, lifted too)
 extern const lifted_entry b_lifted_table[] __attribute__((weak));   // the bridge's lifted code
 extern const unsigned b_lifted_count __attribute__((weak));
+extern const lifted_entry bx_table[] __attribute__((weak));        // more of it (a64extra.py --name bx)
+extern const unsigned bx_count __attribute__((weak));
 extern const lifted_entry g_lifted_table[] __attribute__((weak));   // GameAssembly.dll's (absolute addresses)
 extern const unsigned g_lifted_count __attribute__((weak));
 extern const lifted_entry gx_lifted_table[] __attribute__((weak));  // its leaf functions (no .pdata: peextra.py)
@@ -194,6 +196,7 @@ int main(int argc, char **argv) {
             moon_generic_ok = x_symbol(&bridge, "_moon_generic_ok");
             a64_intercept(0x7a7a6d6f6f6e0000ull, moon_check);   // unityrun.py --moon-patch's call
             rt_add_image(bridge.base, b_lifted_table, b_lifted_count, NULL);
+            if (bx_table) rt_add_image(bridge.base, bx_table, bx_count, NULL);
             a64_bridge_open = open_bridge;
         }
     }

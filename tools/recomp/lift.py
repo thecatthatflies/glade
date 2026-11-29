@@ -1182,6 +1182,20 @@ TABLE_LOAD = re.compile(r"^(e\w+|r\w+d), dword ptr \[(\w+) \+ 4\*(\w+) \+ (0x[0-
 
 
 TABLES = []                                  # find_switches: the [lo, hi) of each table it read
+# The arm64 runtime reports an SSSE3 CPU (rt_cpuid), so code behind a check for AVX or SSE4 never
+# runs there: with SSSE3_ONLY set, such instructions are lifted as traps rather than failing the
+# function (the x86 build leaves it clear: Rosetta reports newer CPUs).
+SSSE3_ONLY = [False]
+SSE4 = {"ptest", "blendps", "blendpd", "blendvps", "blendvpd", "pblendvb", "pblendw", "pcmpistri", "pcmpestri",
+        "pcmpistrm", "pcmpestrm", "pminsb", "pminsd", "pminuw", "pminud", "pmaxsb", "pmaxsd", "pmaxuw", "pmaxud",
+        "pmulld", "pmuldq", "pcmpeqq", "pcmpgtq", "packusdw", "phminposuw", "pmovsxbw", "pmovsxbd", "pmovsxbq",
+        "pmovsxwd", "pmovsxwq", "pmovsxdq", "pmovzxbw", "pmovzxbd", "pmovzxbq", "pmovzxwd", "pmovzxwq", "pmovzxdq",
+        "pextrb", "pextrd", "pextrq", "pinsrb", "pinsrd", "pinsrq", "extractps", "insertps", "roundss", "roundsd",
+        "roundps", "roundpd", "dpps", "dppd", "mpsadbw", "movntdqa", "crc32"}
+
+
+def past_isa(mn):
+    return SSSE3_ONLY[0] and ((mn.startswith("v") and mn != "vzeroupper") or mn in SSE4)
 
 
 def find_switches(insns, pe, start, end):
@@ -1205,6 +1219,18 @@ def find_switches(insns, pe, start, end):
                 if a in REGS and REGS[a][0] == REGS[idx][0] and re.fullmatch(r"0x[0-9a-f]+|\d+", b):
                     bound = int(b, 0)
                     break
+        if load is not None and bound is None:   # no bounds check (__assume'd): the table runs while
+            off0 = pe.rva_to_off(int(load.group(4), 16))   # its entries land in the function
+            if off0 is not None:
+                import struct
+                n_ = 0
+                while n_ < 1024 and pe.base + int(load.group(4), 16) + 4 * n_ < end:
+                    t_ = pe.base + struct.unpack_from("<I", pe.d, off0 + 4 * n_)[0]
+                    if not (start <= t_ < end or any(a <= t_ < b for a, b in FUNC)):
+                        break
+                    n_ += 1
+                if n_:
+                    bound = n_ - 1
         if load is None or bound is None or bound > 4096:
             continue
         TABLES.append((pe.base + int(load.group(4), 16), pe.base + int(load.group(4), 16) + 4 * (bound + 1)))
@@ -1240,6 +1266,13 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
         clang_switches = find_switches_clang(insns, image, start, end)   # code: drop what the
         tables = [(SWITCH_TABLES[v], SWITCH_TABLES[v] + 4 * len(t)) for v, t in clang_switches.items()]  # sweep made of them
         insns = [x for x in insns if not any(a <= x[0] < b for a, b in tables)]
+        if tables:                           # nothing jumps past the last table: what follows it is
+            lo = max(a for a, _ in tables)   # padding the sweep decoded, not code
+            tgts = {int(t.group(1), 16) for _, mn, ops in insns if mn.startswith("j")
+                    for t in [re.match(r"0x([0-9a-f]+)", ops)] if t}
+            tgts |= {x for ts in clang_switches.values() for x in ts}
+            if not any(x >= lo for x in tgts):
+                insns = [x for x in insns if x[0] < lo]
     ranges = [(start, end)]
     entries = set()
     if pe is not None:
@@ -1256,6 +1289,7 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
     # decoded the table as instructions. Those go, and the code after a table is decoded afresh.
     if pe is not None:
         TABLES.clear()
+        FUNC[:] = sorted(ranges)              # (find_switches checks targets against the pieces)
         find_switches(insns, pe, start, end)
         for lo, hi in sorted(set(TABLES)):
             for a0, a1 in ranges:
@@ -1309,7 +1343,13 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
         try:
             stmt = lift_insn(va, mn, ops, next_va, labels, locked)
         except (KeyError, ValueError, IndexError, AttributeError) as e:
-            raise Unsupported(f"can't decode {mn} {ops} ({type(e).__name__})")
+            if not past_isa(mn):
+                raise Unsupported(f"can't decode {mn} {ops} ({type(e).__name__})")
+            stmt = "__builtin_trap();"
+        except Unsupported:
+            if not past_isa(mn):
+                raise
+            stmt = "__builtin_trap();"           # on a path for a CPU newer than the one reported
         if locked and va in targets:
             raise Unsupported("jump into a locked instruction")
         locked = False

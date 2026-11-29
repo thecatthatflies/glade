@@ -76,6 +76,7 @@ def main():
     a = ap.parse_args()
     lift.PREFIX[0] = "g"
     lift.GS[0] = "teb"
+    lift.SSSE3_ONLY[0] = True                         # arm64: rt_cpuid reports an SSSE3 CPU
     pe = fo.PE(a.dll)
     leaves = leaf_functions(a.dll, pe)
     entries = lift.pdata_info(pe)[0]
@@ -118,9 +119,13 @@ def main():
     print(f"{len(done)} lifted ({failed} unsupported), {len(files)} pieces", flush=True)
     rt = os.path.join(HERE, "rt")
 
-    def cc(src):
-        subprocess.run(["nice", "-n", "5", "clang", "-arch", "arm64", "-O1", "-w", "-ffp-contract=off", f"-I{rt}",
-                        "-c", src, "-o", src + ".o"], check=True)
+    def cc(src):                                      # -O1, or -O0 where a giant function stalls it
+        args = ["-arch", "arm64", "-w", "-ffp-contract=off", f"-I{rt}", "-c", src, "-o", src + ".o"]
+        try:
+            subprocess.run(["nice", "-n", "5", "clang", "-O1", *args], check=True, timeout=300)
+        except subprocess.TimeoutExpired:
+            print(f"{os.path.basename(src)}: -O1 is taking too long, -O0", flush=True)
+            subprocess.run(["nice", "-n", "5", "clang", "-O0", *args], check=True)
     with ThreadPoolExecutor(a.j) as ex:
         list(ex.map(cc, files + [table]))
     print("compiled", flush=True)
