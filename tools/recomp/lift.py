@@ -313,6 +313,11 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
             raise Unsupported(f"{mn} with {len(o)} operands")
         return o[0], o[1]
 
+    if mn in ("fnstcw", "fstcw"):             # the x87 control word: the default (no x87 math is lifted)
+        (d,) = o
+        return write(d, "0x27f")
+    if mn == "fldcw":
+        return ""
     if mn == "bswap":
         (d,) = o
         return write(d, f"__builtin_bswap{d.size * 8}({read(d)})")
@@ -714,6 +719,11 @@ def lift_vector_more(mn, o):
         d, s_ = o
         fn = "cvtr_32" if mn == "cvtps2dq" else "cvtt_32"
         return "{ xmm_t a_ = " + xget(s_) + "; " + " ".join(f"x{d.reg}_.u[{i}] = (uint32_t){fn}(a_.f[{i}]);" for i in range(4)) + " }"
+    if mn in ("cvtpd2dq", "cvttpd2dq"):        # two doubles to two int32s, the upper half zeroed
+        d, s_ = o
+        fn = "cvtr_32" if mn == "cvtpd2dq" else "cvtt_32"
+        return ("{ xmm_t a_ = " + xget(s_) + "; " + " ".join(f"x{d.reg}_.u[{i}] = (uint32_t){fn}(a_.d[{i}]);" for i in range(2))
+                + f" x{d.reg}_.u[2] = 0; x{d.reg}_.u[3] = 0; }}")
     if mn in ("cvtss2si", "cvtsd2si"):
         d, s_ = o
         lane, n = ("f", 4) if mn == "cvtss2si" else ("d", 8)
@@ -1305,6 +1315,15 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
         vas = [x[0] for x in insns if a0 <= x[0] < a1]
         for v, nv in zip(vas, vas[1:] + [a1]):
             ends[v] = nv
+    # Zero padding after the last return decodes as `add byte ptr [rax], al` and the like: when
+    # nothing jumps past the last ret or jmp, what follows it isn't code.
+    term = [k for k, x in enumerate(insns) if x[1] in ("ret", "jmp", "ud2", "hlt") or is_rep_ret(x)]
+    if term and term[-1] < len(insns) - 1:
+        cut = insns[term[-1] + 1][0]
+        tg = {int(t.group(1), 16) for _, mn, ops in insns if mn.startswith("j") or mn == "call"
+              for t in [re.match(r"0x([0-9a-f]+)", ops)] if t}
+        if len(ranges) == 1 and not any(cut <= x < end for x in tg):
+            insns = insns[:term[-1] + 1]
     while insns and insns[-1][1] in PADDING:   # MSVC pads with int3, clang with multi-byte nops
         insns.pop()
     if not insns:

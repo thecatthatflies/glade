@@ -46,7 +46,7 @@ CASES = [
     "haddps xmm0, xmm1", "haddpd xmm2, xmm3", "haddps xmm4, [rdi]",
     "addps xmm0, xmm1", "subsd xmm2, xmm3", "mulss xmm4, [rdi]", "divpd xmm5, xmm6", "minss xmm0, xmm1", "maxpd xmm2, xmm3",
     "sqrtss xmm0, xmm1", "sqrtpd xmm2, xmm3",
-    "cvtps2dq xmm0, xmm1", "cvttps2dq xmm2, xmm3", "cvtdq2ps xmm4, xmm5",
+    "cvtps2dq xmm0, xmm1", "cvttps2dq xmm2, xmm3", "cvtdq2ps xmm4, xmm5", "cvtpd2dq xmm6, xmm7", "cvttpd2dq xmm0, xmm2",
     "cvtss2si eax, xmm0", "cvtss2si rax, xmm1", "cvtsd2si ecx, xmm2", "cvtsd2si r8, xmm3",
     "cvttss2si eax, xmm0", "cvttsd2si rdx, xmm1", "cvtsi2ss xmm0, eax", "cvtsi2sd xmm1, rcx",
     "cvtss2sd xmm0, xmm1", "cvtsd2ss xmm2, xmm3", "cvtps2pd xmm4, xmm5", "cvtpd2ps xmm6, xmm7",
