@@ -24,6 +24,7 @@ static pthread_key_t guest_sp_key, own_stack_key;   // own_stack: the top of thi
 static pthread_once_t once = PTHREAD_ONCE_INIT;      // guest stack, made on its first entry
 static void make_key(void) { pthread_key_create(&guest_sp_key, NULL); pthread_key_create(&own_stack_key, NULL); }
 
+int a64_x86_fp;                              // FPCR.AH while in lifted code (host.c sets it)
 static __thread uint64_t guest_sp;            // (a thread variable: read and set on every native call)
 void a64_set_guest_sp(uint64_t sp) { guest_sp = sp; }
 uint64_t a64_guest_sp(void) { return guest_sp; }
@@ -81,6 +82,11 @@ void a64_reverse(uint64_t i, a64_regs *r) {
     lifted_fn f = rt_lookup(t->target);
     if (!f) { fprintf(stderr, "[reverse] %s: %#llx isn't lifted\n", t->what ? t->what : "callback", (unsigned long long)t->target); abort(); }
     uint64_t outer = a64_guest_sp(), sp = outer;
+    uint64_t saved_fpcr = 0;
+    if (!outer && a64_x86_fp) {             // entering lifted code: x86's NaN and min/max behaviour
+        __asm__ volatile("mrs %0, fpcr" : "=r"(saved_fpcr));
+        __asm__ volatile("msr fpcr, %0" :: "r"(saved_fpcr | 2));   // FPCR.AH (FEAT_AFP)
+    }
     if (!sp) {
         // Not inside lifted code: a guest stack inside this thread's own stack, so that a scan of
         // the thread's stack (the GC's, from its stack pointer to the top) sees it too: half of
@@ -98,6 +104,7 @@ void a64_reverse(uint64_t i, a64_regs *r) {
     if (t->types) {                          // an Objective-C method: by its type encoding
         if (a64_enter_typed(f, r, t->types, sp)) { fprintf(stderr, "[reverse] %s: can't pass %s\n", t->what, t->types); abort(); }
         a64_set_guest_sp(outer);
+        if (!outer && a64_x86_fp) __asm__ volatile("msr fpcr, %0" :: "r"(saved_fpcr));
         return;
     }
     cpu_t c;
@@ -116,6 +123,7 @@ void a64_reverse(uint64_t i, a64_regs *r) {
     c.gpr[RSP] = sp;
     f(&c);
     a64_set_guest_sp(outer);
+    if (!outer && a64_x86_fp) __asm__ volatile("msr fpcr, %0" :: "r"(saved_fpcr));
     r->x[0] = c.gpr[RAX];
     r->x[1] = c.gpr[RDX];
     memcpy(r->v[0], c.xmm[0], 16);

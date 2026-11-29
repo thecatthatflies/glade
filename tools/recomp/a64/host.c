@@ -313,6 +313,8 @@ static void install_crash_report(void) {
 }
 
 int main(int argc, char **argv) {
+    a64_x86_fp = getenv("GLADE_A64_AH") != NULL;
+    if (a64_x86_fp) { uint64_t cr; __asm__ volatile("mrs %0, fpcr" : "=r"(cr)); __asm__ volatile("msr fpcr, %0" :: "r"(cr | 2)); }
     install_crash_report();
     g_argc = argc, g_argv = argv;
     // The game's Windows plugins (Wwise, ...) are x86 code that isn't lifted: the bridge gives

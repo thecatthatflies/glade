@@ -1745,7 +1745,10 @@ static float (*real_get_dt)(void);
 static WINAPI float tr_get_dt(void) {         // debugging: GLADE_TRACE_DT logs Time.deltaTime as the game sees it
     static int n;
     float v = real_get_dt();
-    if (++n % 600 == 0) fprintf(stderr, "[moon] Time.deltaTime call %d -> %g\n", n, v);
+    static float cap = -1;
+    if (cap < 0) { const char *e = getenv("GLADE_MAX_DT"); cap = e ? (float)atof(e) : 0; }   // debugging: clamp it
+    if (getenv("GLADE_TRACE_DT") && (++n % 600 == 0 || v > 0.1f)) fprintf(stderr, "[moon] Time.deltaTime call %d -> %g (frame %d)\n", n, v, g_frame);
+    if (cap > 0 && v > cap) v = cap;
     return v;
 }
 static void (*real_mf_set_mesh)(void *, void *);
@@ -1822,7 +1825,7 @@ void *moon_wrap_icall(const char *name, void *mac_fn) {
     }
     if (getenv("GLADE_TRACE_SETMESH") && !strcmp(name, "UnityEngine.MeshFilter::set_sharedMesh")) { real_mf_set_mesh = mac_fn; return (void *)tr_mf_set_mesh; }
     if (getenv("GLADE_TRACE_SETMESH") && !strcmp(name, "UnityEngine.MeshFilter::set_mesh")) { real_mf_set_mesh2 = mac_fn; return (void *)tr_mf_set_mesh2; }
-    if (getenv("GLADE_TRACE_DT") && !strcmp(name, "UnityEngine.Time::get_deltaTime")) { real_get_dt = mac_fn; return (void *)tr_get_dt; }
+    if ((getenv("GLADE_TRACE_DT") || getenv("GLADE_MAX_DT")) && !strcmp(name, "UnityEngine.Time::get_deltaTime")) { real_get_dt = mac_fn; return (void *)tr_get_dt; }
     if (!strcmp(name, "UnityEngine.Rendering.CommandBuffer::SetGlobalVector_Injected")) {
         real_cb_set_gvec = mac_fn; return (void *)tr_cb_set_gvec;   // always: slice ranges (per-slice culling)
     }
