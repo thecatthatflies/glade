@@ -20,7 +20,9 @@ if [ ! -f bridge/typed_icalls.c ]; then
       'const typed_icall typed_icalls[] = {{0}};' 'const char *const unsupported_icalls[] = {0};' > bridge/typed_icalls.c
   fi
 fi
-clang -arch x86_64 -O1 -g -dynamiclib -fvisibility=hidden -Wall -Wno-unused-function \
+# -march=core2: SSSE3 at most, as the arm64 player's lifted copy of the bridge supports (clang's
+# x86_64 default, penryn, has SSE4.1: blendvps in the controller code trapped there).
+clang -arch x86_64 -march=core2 -O1 -g -dynamiclib -fvisibility=hidden -Wall -Wno-unused-function \
   -I"$L" -Ibridge \
   -install_name @rpath/GameAssembly.dylib \
   bridge/bridge.c bridge/callbacks.c bridge/il2cpp_forward.c bridge/icall_thunks.c bridge/typed_icalls.c bridge/moon_icalls.c bridge/watch.c bridge/rtdump.c bridge/mtltrace.m bridge/keys.m bridge/mods.c bridge/appnap.m bridge/display.m \

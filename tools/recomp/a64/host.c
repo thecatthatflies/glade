@@ -104,6 +104,12 @@ static void w_memmove(cpu_t *c) {
     c->gpr[RSP] += 8;
 }
 
+extern uint64_t rt_watch[16];
+extern unsigned rt_nwatch;
+extern void (*rt_watcher)(cpu_t *, unsigned, int);
+enum { WATCH_GA = 1000 };
+static unsigned watch_idx[16];
+static void watcher(cpu_t *c, unsigned which, int after);
 static void pe_mapped(uint64_t base) {
     static int once;                         // the first is GameAssembly.dll (plugin DLLs don't load: main)
     if (once++) return;
@@ -113,6 +119,14 @@ static void pe_mapped(uint64_t base) {
     a64_intercept(base + RVA_MEMSET, w_memset);
     a64_intercept(base + RVA_MEMMOVE, w_memmove);
     fprintf(stderr, "[host] GameAssembly.dll at %#llx (slide %#llx)\n", (unsigned long long)base, (unsigned long long)ga_slide);
+    // GLADE_A64_WATCH_GA=<va>[,<va>...]: debugging, log calls to these GameAssembly.dll functions
+    // (preferred-base addresses, as Il2CppDumper lists them) with the class of their first two arguments.
+    const char *w = getenv("GLADE_A64_WATCH_GA");
+    for (; w && *w && rt_nwatch < 16; w = strchr(w, ',') ? strchr(w, ',') + 1 : NULL) {
+        watch_idx[rt_nwatch] = WATCH_GA;
+        rt_watch[rt_nwatch++] = strtoull(w, NULL, 16) + ga_slide;
+        rt_watcher = watcher;
+    }
 }
 static void find_pe(const char *macos_dir) {
     extern uint64_t a64_pe_preferred;
@@ -165,7 +179,6 @@ static const char *watch_names[] = {"_il2cpp_class_from_name", "_il2cpp_runtime_
                                     "_il2cpp_class_is_abstract", "_il2cpp_class_has_attribute", "_il2cpp_type_get_type",
                                     "_il2cpp_class_is_valuetype", "_il2cpp_class_is_enum", "_il2cpp_field_get_name",
                                     "_il2cpp_class_is_subclass_of"};
-static unsigned watch_idx[16];
 static const char *klass_name(uint64_t k) {
     static char buf[160];
     const char *n = k && readable(k + 0x10, 16) ? cstr(*(const uint64_t *)(uintptr_t)(k + 0x10)) : NULL;
@@ -175,6 +188,13 @@ static const char *klass_name(uint64_t k) {
 }
 static void watcher(cpu_t *c, unsigned which, int after) {
     switch (watch_idx[which]) {
+    case WATCH_GA: {
+        uint64_t a0 = c->gpr[RCX], a1 = c->gpr[RDX];
+        if (!after) fprintf(stderr, "[watch] ga %#llx(%s, %s)\n", (unsigned long long)(rt_watch[which] - ga_slide),
+                            readable(a0, 8) ? klass_name(*(const uint64_t *)(uintptr_t)a0) : "-",
+                            readable(a1, 8) ? klass_name(*(const uint64_t *)(uintptr_t)a1) : "-");
+        break;
+    }
     case 0: if (!after) fprintf(stderr, "[watch] class_from_name(%s, %s)", cstr(c->gpr[RSI]) ? cstr(c->gpr[RSI]) : "", cstr(c->gpr[RDX]) ? cstr(c->gpr[RDX]) : "?");
             else fprintf(stderr, " -> %#llx %s\n", (unsigned long long)c->gpr[RAX], c->gpr[RAX] ? klass_name(c->gpr[RAX]) : ""); break;
     case 1: if (!after) fprintf(stderr, "[watch] object_init(%s)\n", klass_name(readable(c->gpr[RDI], 8) ? *(const uint64_t *)(uintptr_t)c->gpr[RDI] : 0)); break;
