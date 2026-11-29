@@ -1240,6 +1240,9 @@ def find_switches(insns, pe, start, end):
             if bm and REGS.get(bm.group(1), (None,))[0] == REGS[idx][0]:
                 btable = int(bm.group(4), 16)    # two levels: a byte table indexes the dword table
                 idx = bm.group(3)
+            elif load is not None and pmn in ("movsxd", "mov", "movzx") and pops.partition(", ")[0] in REGS \
+                    and REGS[pops.partition(", ")[0]][0] == REGS[idx][0] and pops.partition(", ")[2] in REGS:
+                idx = pops.partition(", ")[2]    # the index was copied (sign-extended) from another register
             elif load is not None and pmn == "cmp":
                 a, _, b = pops.partition(", ")
                 if a in REGS and REGS[a][0] == REGS[idx][0] and re.fullmatch(r"0x[0-9a-f]+|\d+", b):

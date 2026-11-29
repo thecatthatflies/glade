@@ -38,20 +38,28 @@ def leaf_functions(dll, pe):
     funcs = sorted((pe.base + s, pe.base + e) for s, e in pe.funcs)
     starts = [s for s, _ in funcs]
     out = []                                         # [start, end]; end None until the next instruction
-    cur, reach = None, 0
+    cur, reach, lead, padded = None, 0, None, []
     for va, mn, ops in lift.disassemble_all(dll, pe):
-        if out and out[-1][1] is None:
+        if out and out[-1][1] is None and (len(out) - 1) not in padded:
             out[-1][1] = va
         i = bisect.bisect_right(starts, va) - 1
         if cur is not None and mn.startswith("nop"):  # alignment inside a function (a loop's head)
             continue
+        if cur is None and mn.startswith("nop") and not (i >= 0 and va < funcs[i][1]):
+            lead = lead if lead is not None else va   # MSVC pads with int3: a nop here is a hot-patch
+            continue                                   # pad at a function's start (both are entries)
         if (i >= 0 and va < funcs[i][1]) or mn in PAD or mn.startswith("nop") or mn in ("(bad)", "<unknown>"):
             if cur is not None:                      # inside a .pdata function, or padding
                 out.append([cur, va])
                 cur = None
+            lead = None
             continue
         if cur is None:
             cur, reach = va, 0
+            if lead is not None:
+                out.append([lead, None])                 # from the pad: ends where this one does
+                padded.append(len(out) - 1)
+                lead = None
         if mn in ("ret", "jmp", "ud2") and reach <= va:  # (a jmp's own target is a tail call)
             out.append([cur, None])
             cur = None
@@ -62,6 +70,8 @@ def leaf_functions(dll, pe):
             reach = max(reach, int(t.group(1), 16))
     if cur is not None:
         out.append([cur, None])
+    for k in padded:                                   # a padded entry ends where the next one does
+        out[k][1] = out[k + 1][1] if k + 1 < len(out) and out[k + 1][1] is not None else out[k][0] + 16
     return [(s, e if e is not None else s + 16) for s, e in out]
 
 
