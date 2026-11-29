@@ -1,3 +1,4 @@
+#include <signal.h>
 // Import thunks: a call from lifted x86-64 code (System V convention, registers in cpu_t) to a
 // native arm64 function (AAPCS64, Apple's variant).
 //
@@ -112,6 +113,11 @@ static void call_generic(cpu_t *c, void *fn) {
     uint64_t sp = c->gpr[RSP];               // [sp] is the return address the lifted caller pushed
     in.x[6] = LD64(sp + 8);
     in.x[7] = LD64(sp + 16);
+    // Integer arguments past the eighth: x86 has them in 8-byte stack slots after the seventh and
+    // eighth, as arm64 does for 8-byte ones (UCKeyTranslate's pointers). Smaller ones arm64 packs
+    // tighter: no such function is called. Passing a few slots more than the callee takes is harmless.
+    in.nstack = 6;
+    for (int i = 0; i < 6; i++) in.stack[i] = LD64(sp + 24 + 8 * i);
     for (int i = 0; i < 8; i++) memcpy(in.v[i], c->xmm[i], 16);
     wrap_args(&in);
     uint64_t prev = a64_guest_sp();          // callbacks from fn continue below this frame
@@ -348,6 +354,22 @@ static void fix_thread_create(cpu_t *c, x_import *im, pthread_attr_t *mine) {
 
 static void call_import(cpu_t *c, x_import *im) {
     im->calls++;
+    // ___chkstk_darwin (____chkstk_darwin as a symbol) probes the stack pages below rsp for a frame of rax bytes and returns with
+    // rax unchanged (its own convention, not the ABI's). Guest stacks are allocated up front: just
+    // return, keeping rax.
+    if (!strcmp(im->name, "____chkstk_darwin")) { c->gpr[RSP] += 8; return; }
+    // A fault handler in lifted code would get an arm64 ucontext where it reads an x86 one (the
+    // bridge turns faults into SEH exceptions from mcontext's registers): not supported yet, so
+    // such handlers aren't installed and a fault is reported as it happens.
+    if (!strcmp(im->name, "_sigaction") && c->gpr[RSI]) {
+        uint64_t h = LD64(c->gpr[RSI]);
+        if (rt_lookup(h) && (c->gpr[RDI] == SIGSEGV || c->gpr[RDI] == SIGBUS || c->gpr[RDI] == SIGILL || c->gpr[RDI] == SIGFPE)) {
+            fprintf(stderr, "[thunk] sigaction(%d) with a lifted handler: not installed\n", (int)c->gpr[RDI]);
+            c->gpr[RAX] = 0;
+            c->gpr[RSP] += 8;
+            return;
+        }
+    }
     if (call_dyld(c, im)) return;
     pthread_attr_t thread_attr;
     fix_thread_create(c, im, &thread_attr);

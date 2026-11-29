@@ -42,7 +42,8 @@ static int64_t sleb(const uint8_t **p) {
     return v;
 }
 
-// Is p native code? It is if it lies in an executable segment of the image that holds it.
+// Is p native code? It is if it lies in a section of instructions of the image that holds it (by
+// section: arm64's system libraries keep constants such as kCFAllocatorDefault in __TEXT too).
 int x_is_native_code(const void *p) {
     Dl_info di;
     if (!dladdr(p, &di) || !di.dli_fbase) return 0;
@@ -55,7 +56,13 @@ int x_is_native_code(const void *p) {
         if (lc->cmd == LC_SEGMENT_64) {
             const struct segment_command_64 *sg = (const void *)lc;
             uint64_t lo = sg->vmaddr + slide;
-            if ((uint64_t)(uintptr_t)p >= lo && (uint64_t)(uintptr_t)p < lo + sg->vmsize) return (sg->initprot & VM_PROT_EXECUTE) != 0;
+            if ((uint64_t)(uintptr_t)p < lo || (uint64_t)(uintptr_t)p >= lo + sg->vmsize) continue;
+            if (!(sg->initprot & VM_PROT_EXECUTE)) return 0;
+            const struct section_64 *sc = (const struct section_64 *)(sg + 1);
+            for (uint32_t k = 0; k < sg->nsects; k++)
+                if ((uint64_t)(uintptr_t)p >= sc[k].addr + slide && (uint64_t)(uintptr_t)p < sc[k].addr + slide + sc[k].size)
+                    return (sc[k].flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)) != 0;
+            return 1;
         }
     return 0;
 }

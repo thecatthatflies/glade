@@ -90,14 +90,17 @@ def find_switches_clang(insns, image, start, end):
         if mn != "jmp" or ops not in REGS or k < 3:
             continue
         r = REGS[ops][0]
-        add, load = insns[k - 1], None
+        ka, load = k - 1, None               # the add, maybe before a register restore or two
+        while ka > k - 3 and insns[ka][1] == "mov" and dest(insns[ka][2]) not in (r, None):
+            ka -= 1
+        add = insns[ka]
         if add[1] != "add":
             continue
         a, _, base = add[2].partition(", ")
         if a not in REGS or REGS[a][0] != r or base not in REGS:
             continue
         idx = None
-        for j in range(k - 2, max(-1, k - 10), -1):
+        for j in range(ka - 1, max(-1, ka - 9), -1):
             pmn, pops = insns[j][1], insns[j][2]
             m = CLANG_LOAD.search(pops) if pmn == "movsxd" else None
             if m and REGS.get(m.group(1), (None,))[0] == REGS[base][0]:
@@ -323,6 +326,13 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
         return write(d, f"__builtin_bswap{d.size * 8}({read(d)})")
     if mn in ("nop", "int3") or mn.startswith("nop"):
         return "" if mn != "int3" else "__builtin_trap();"
+    if mn in ("pushfq", "pushf"):             # RtlCaptureContext-style: EFLAGS from the lazy flags (IF set)
+        return ("{ uint64_t f_ = 0x202 | f_cf(fk, fa, fb, fr, fsz) | (f_pf(fk, fa, fb, fr, fsz) << 2) | "
+                "(f_af(fk, fa, fb, fr, fsz) << 4) | (f_zf(fk, fa, fb, fr, fsz) << 6) | (f_sf(fk, fa, fb, fr, fsz) << 7) | "
+                "((uint64_t)f_of(fk, fa, fb, fr, fsz) << 11); r4_ -= 8; ST64(r4_, f_); }")
+    if mn in ("popfq", "popf"):               # back into lazy flags (OF and AF aren't kept)
+        return ("{ uint64_t f_ = LD64(r4_); r4_ += 8; fk = FK_RAW; "
+                "fb = ((f_ >> 6) & 1) | (((f_ >> 2) & 1) << 1) | ((f_ & 1) << 2) | (((f_ >> 7) & 1) << 3); }")
     if mn == "lahf":                          # ah = SF ZF 0 AF 0 PF 1 CF
         return ("r0_ = (r0_ & ~0xff00ull) | ((uint64_t)((f_sf(fk, fa, fb, fr, fsz) << 7) | (f_zf(fk, fa, fb, fr, fsz) << 6) | "
                 "(f_af(fk, fa, fb, fr, fsz) << 4) | "
@@ -1293,7 +1303,7 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
             tgts = {int(t.group(1), 16) for _, mn, ops in insns if mn.startswith("j")
                     for t in [re.match(r"0x([0-9a-f]+)", ops)] if t}
             tgts |= {x for ts in clang_switches.values() for x in ts}
-            if not any(x >= lo for x in tgts):
+            if not any(lo <= x < end for x in tgts):
                 insns = [x for x in insns if x[0] < lo]
     ranges = [(start, end)]
     entries = set()

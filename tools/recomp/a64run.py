@@ -84,6 +84,8 @@ def main():
                 cc(table)
                 objs += sorted(glob.glob(os.path.join(odir, "*.o"))) + [table[1]]
                 print(f"linking {run}", flush=True)
+        if not a.extra_remote:                                   # more of UnityPlayer (a64extra.py --name extra)
+            objs += sorted(glob.glob(os.path.join(OUT, "extra", "*.o")))
         bx = sorted(glob.glob(os.path.join(OUT, "bx", "*.o")))   # more of the bridge (a64extra.py --name bx)
         if bx and glob.glob(os.path.join(OUT, "bobj", "*.o")):
             objs += bx
