@@ -91,8 +91,9 @@ def find_switches_clang(insns, image, start, end):
             continue
         r = REGS[ops][0]
         ka, load = k - 1, None               # the add, maybe before a register restore or two
-        while ka > k - 4 and insns[ka][1] in ("mov", "lea", "movzx", "movsxd", "xor") and dest(insns[ka][2]) not in (r, None):
-            ka -= 1                          # (setting up the case code's registers)
+        while ka > k - 9 and insns[ka][1] != "add" and not insns[ka][1].startswith(("j", "call", "ret", "push", "pop")) \
+                and dest(insns[ka][2]) != r:
+            ka -= 1                          # (setting up the case code's registers, xmm ones too)
         add = insns[ka]
         if add[1] != "add":
             continue

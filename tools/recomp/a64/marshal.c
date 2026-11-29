@@ -199,6 +199,7 @@ int a64_call_typed(cpu_t *c, void *fn, const char *types) {
     uint8_t rbuf[64] = {0};
     int a64_indirect = res.is_struct && res.size > 16 && !res.nfp;
     if (a64_indirect) in.x[8] = (uint64_t)(uintptr_t)(sret ? (uint8_t *)(uintptr_t)sret : rbuf);
+    a64_wrap_args(&in);                      // callbacks and blocks (completion handlers) as in generic calls
     uint64_t prev = a64_guest_sp();
     a64_set_guest_sp(sp);
     a64_call(&in, fn, &out);

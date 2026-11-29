@@ -4,6 +4,9 @@
 // initializers and calls PlayerMain. Lives in Contents/MacOS so the bundle (and the game's data)
 // is found as for the original executable.
 #include <crt_externs.h>
+#include <dlfcn.h>
+#include <execinfo.h>
+#include <unistd.h>
 #include <libgen.h>
 #include <mach-o/dyld.h>
 #include <stdio.h>
@@ -221,6 +224,18 @@ static const char *cstr(uint64_t p) {
 static void crash(int sig, siginfo_t *si, void *uc_) {
     ucontext_t *uc = uc_;
     fprintf(stderr, "[host] signal %d at pc %#llx, address %p\n", sig, (unsigned long long)uc->uc_mcontext->__ss.__pc, si->si_addr);
+    static int depth;
+    if (depth++) _exit(128 + sig);           // a fault in here: stop
+    {
+        Dl_info di;
+        uint64_t pcs[2] = {uc->uc_mcontext->__ss.__pc, uc->uc_mcontext->__ss.__lr};
+        for (int i = 0; i < 2; i++)
+            if (dladdr((void *)(uintptr_t)pcs[i], &di) && di.dli_sname)
+                fprintf(stderr, "  %s %s+%#llx (%s)\n", i ? "lr" : "pc", di.dli_sname, (unsigned long long)(pcs[i] - (uint64_t)(uintptr_t)di.dli_saddr), strrchr(di.dli_fname, '/') + 1);
+        void *bt[24];
+        int n = backtrace(bt, 24);
+        backtrace_symbols_fd(bt, n, 2);
+    }
     for (int i = 0; i < 29; i++) {
         uint64_t v = uc->uc_mcontext->__ss.__x[i];
         const char *cls = NULL, *ns = NULL;

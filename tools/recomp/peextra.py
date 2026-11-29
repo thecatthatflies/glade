@@ -119,13 +119,15 @@ def main():
     entries.update(s for s, _ in leaves)                 # entered like any function, though not in .pdata
     import bisect
     known = have | {pe.base + s for s, _ in pe.funcs} | {s for s, _ in leaves}
-    starts = sorted(known)
+    starts = sorted(have | {pe.base + s for s, _ in pe.funcs})   # real starts (a leaf may be sweep junk)
     pointed = []
     for v in sorted(pointed_entries(pe, known)):
         i = bisect.bisect_right(starts, v)
         pointed.append((v, starts[i] if i < len(starts) else v + 64))
     entries.update(v for v, _ in pointed)
-    leaves = leaves + pointed
+    # Leaves starting inside a pointed-to function were decoded out of step (after a jump table).
+    inside = [(v, e) for v, e in pointed]
+    leaves = [(s, e) for s, e in leaves if not any(v < s < pe_ for v, pe_ in inside)] + pointed
     print(f"{len(pointed)} more entries pointed to from data", flush=True)
     codes, done, failed = [], [], 0
     for s, e in sorted(leaves + missing):

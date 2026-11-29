@@ -61,4 +61,5 @@ int a64_call_typed(cpu_t *c, void *fn, const char *types);
 int a64_enter_typed(lifted_fn f, a64_regs *r, const char *types, uint64_t sp);
 void a64_objc_setup(const x_image *im);     // objc.c
 void a64_intercept(uint64_t addr, void (*fn)(cpu_t *));   // calls to addr go to fn (thunk.c)
-int a64_unwind_import(cpu_t *c, const char *name);       // the unw_* imports, for x86 frames (unwind.c)
+int a64_unwind_import(cpu_t *c, const char *name);
+void a64_wrap_args(a64_regs *in);           // x86 code pointers and blocks among the arguments, made callable (thunk.c)       // the unw_* imports, for x86 frames (unwind.c)

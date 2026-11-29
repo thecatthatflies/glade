@@ -79,9 +79,12 @@ static int readable_block(uint64_t v) {
     if (!v || (v & 7)) return 0;
     uint64_t gsp = a64_guest_sp();           // an image, the guest stack in use, or the heap
     if (a64_image_at(v)) return 1;
-    if (gsp && v >= gsp && v < gsp + (8u << 20)) return 1;
+    // (on the guest stack: below the frame native code was last called from too, as the
+    // arguments are looked at before that is updated for this call)
+    if (gsp && v >= gsp - (8u << 20) && v < gsp + (8u << 20)) return 1;
     return malloc_size((const void *)(uintptr_t)v) >= 32;
 }
+static void wrap_args(a64_regs *in);
 static void wrap_block(uint64_t v) {
     if (!block_isa[0]) {
         block_isa[0] = dlsym(RTLD_DEFAULT, "_NSConcreteStackBlock");
@@ -100,6 +103,7 @@ static void wrap_block(uint64_t v) {
         desc[3] = wrap_code(desc[3], "block dispose");
     }
 }
+void a64_wrap_args(a64_regs *in) { wrap_args(in); }
 static void wrap_args(a64_regs *in) {
     for (int k = 0; k < 8; k++) {
         in->x[k] = wrap_code(in->x[k], "callback");
@@ -379,6 +383,19 @@ static void call_import(cpu_t *c, x_import *im) {
     // return, keeping rax.
     if (!strcmp(im->name, "____chkstk_darwin")) { c->gpr[RSP] += 8; return; }
     if (a64_unwind_import(c, im->name)) return;
+    // C functions taking or returning structs, which the two ABIs pass differently (CMTime is 24
+    // bytes: memory on x86, by pointer on arm64; CGRect is an HFA on arm64): by type encoding.
+    static const struct { const char *name, *types; } c_typed[] = {
+#define CMT "{?=qiIq}"
+#define CGR "{CGRect={CGPoint=dd}{CGSize=dd}}"
+        {"_CMTimeRangeMake", "{?=" CMT CMT "}" CMT CMT}, {"_CMTimeMake", CMT "qi"}, {"_CMTimeMakeWithSeconds", CMT "di"},
+        {"_CMTimeMultiply", CMT CMT "i"}, {"_CMTimeMultiplyByFloat64", CMT CMT "d"}, {"_CMTimeCompare", "i" CMT CMT},
+        {"_CMTimeGetSeconds", "d" CMT}, {"_CGRectGetMidX", "d" CGR}, {"_CGRectGetMidY", "d" CGR},
+#undef CMT
+#undef CGR
+    };
+    for (unsigned i = 0; i < sizeof c_typed / sizeof *c_typed; i++)
+        if (!strcmp(im->name, c_typed[i].name) && im->fn && !a64_call_typed(c, im->fn, c_typed[i].types)) return;
     // setjmp/longjmp from lifted code: setjmp records the x86 callee-saved registers, rsp after
     // its return and the return address in the (guest's, large enough) jmp_buf; longjmp resumes
     // there, as an exception does: the lifted function has the return address as a resume point
