@@ -16,6 +16,7 @@
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <malloc/malloc.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -331,9 +332,25 @@ static int call_thread_state(cpu_t *c, x_import *im) {
     return 1;
 }
 
+// pthread_create from lifted code: the new thread's guest stack lives on its own stack (reverse.c),
+// so give it room: at least 16 MB.
+static void fix_thread_create(cpu_t *c, x_import *im, pthread_attr_t *mine) {
+    if (strcmp(im->name, "_pthread_create")) return;
+    pthread_attr_t *attr = (pthread_attr_t *)(uintptr_t)c->gpr[RSI];
+    size_t size = 0;
+    if (attr) pthread_attr_getstacksize(attr, &size);
+    if (size >= (16u << 20)) return;
+    if (attr) { pthread_attr_setstacksize(attr, 16u << 20); return; }
+    pthread_attr_init(mine);
+    pthread_attr_setstacksize(mine, 16u << 20);
+    c->gpr[RSI] = (uint64_t)(uintptr_t)mine;
+}
+
 static void call_import(cpu_t *c, x_import *im) {
     im->calls++;
     if (call_dyld(c, im)) return;
+    pthread_attr_t thread_attr;
+    fix_thread_create(c, im, &thread_attr);
     if (call_thread_state(c, im)) return;
     fix_memory_call(c, im);
     if (!strcmp(im->name, "_mmap") && a64_pe_preferred && c->gpr[RDI] == a64_pe_preferred) {

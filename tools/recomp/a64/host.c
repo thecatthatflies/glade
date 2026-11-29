@@ -103,6 +103,16 @@ static void seh_restore(cpu_t *c) {
     rt_resume(&r, rip);
 }
 
+// Unity's serialization code, lifted from a copy with the bridge's patch made in it
+// (unityrun.py --moon-patch), calls this magic address for Moon's generic type rule: the bridge's
+// moon_generic_ok(klass), lifted.
+static uint64_t moon_generic_ok;
+static void moon_check(cpu_t *c) {
+    lifted_fn f = rt_lookup(moon_generic_ok);
+    if (!f) { fprintf(stderr, "[host] the bridge's moon_generic_ok isn't lifted\n"); abort(); }
+    f(c);                                    // the call pushed its return address; f's ret pops it
+}
+
 static x_image bridge;
 static int g_argc;
 static char **g_argv;
@@ -144,6 +154,8 @@ int main(int argc, char **argv) {
             extern const uint64_t *rt_teb_key_ptr;   // Windows code's gs: the bridge's TEB key (teb.c)
             rt_teb_key_ptr = (const uint64_t *)(uintptr_t)x_symbol(&bridge, "_teb_key");
             a64_intercept(x_symbol(&bridge, "_seh_restore_context"), seh_restore);
+            moon_generic_ok = x_symbol(&bridge, "_moon_generic_ok");
+            a64_intercept(0x7a7a6d6f6f6e0000ull, moon_check);   // unityrun.py --moon-patch's call
             rt_add_image(bridge.base, b_lifted_table, b_lifted_count, NULL);
             a64_bridge_open = open_bridge;
         }

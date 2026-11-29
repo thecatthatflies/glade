@@ -43,6 +43,35 @@ def patchable(start, insns):
     return True
 
 
+MOON_MAGIC = 0x7a7a6d6f6f6e0000             # a call target the arm64 runtime maps to the bridge's moon_generic_ok
+
+
+def moon_patched(path):
+    """A copy of UnityPlayer.dylib with bridge.c's serialization patches made in the file: the
+    range check (cmpl $1 -> cmpl $4: generic instances get through), and the generic type check
+    replaced with mov rdi, [r12 + 8]; movabs rax, MOON_MAGIC; call rax; jmp +0x58."""
+    import struct
+    data = bytearray(open(path, "rb").read())
+    pat = bytes([0x83, 0xc0, 0xef, 0x83, 0xf8, 0x01])
+    hits = [i for i in range(len(data)) if data.startswith(pat, i)]
+    if len(hits) != 1:
+        raise SystemExit(f"serialization patch 'generic fields': {len(hits)} matches")
+    data[hits[0] + 5] = 0x04
+    pat = bytes([0x8d, 0x48, 0xef, 0x83, 0xf9, 0x02, 0x72])
+    hits = [i for i in range(len(data) - 0x60) if data.startswith(pat, i)]
+    p = hits[0] if len(hits) == 1 else None
+    if p is None or data[p + 0x08:p + 0x0d] != b"\x83\xf8\x15\x0f\x85" or data[p + 0x53] != 0xe8:
+        raise SystemExit("serialization patch 'generic types': code not recognised")
+    code = bytes([0x49, 0x8b, 0x7c, 0x24, 0x08, 0x48, 0xb8]) + struct.pack("<Q", MOON_MAGIC) + bytes([0xff, 0xd0, 0xe9])
+    code += struct.pack("<i", 0x58 - (0x11 + len(code) + 4))
+    data[p + 0x11:p + 0x58] = code + b"\x90" * (0x58 - 0x11 - len(code))   # the rest: unreachable, nops
+    out = os.path.join(OUT, "UnityPlayer.moon.dylib")
+    os.makedirs(OUT, exist_ok=True)
+    open(out, "wb").write(bytes(data))
+    print(f"lifting a patched copy: {out}")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("image", nargs="?", default=os.path.join(ROOT, "build/WotW.app/Contents/Frameworks/UnityPlayer.dylib"))
@@ -53,11 +82,15 @@ def main():
     ap.add_argument("--prefix", default="f", help="lifted functions' name prefix (one per image in a link)")
     ap.add_argument("--out", help="output folder (default build/recomp/unityrun)")
     ap.add_argument("--skip", action="append", default=[], help="a symbol not to lift (calls reach the runtime, which handles it)")
+    ap.add_argument("--moon-patch", action="store_true", help="lift a copy with the bridge's serialization patches applied (arm64:\n"
+                                                              "the bridge's runtime patching can't reach lifted code)")
     a = ap.parse_args()
     global OUT
     OUT = a.out or OUT
     lift.PREFIX[0] = a.prefix
     tname = "" if a.prefix == "f" else f"{a.prefix}_"   # tables: lifted_table, or <prefix>_lifted_table
+    if a.moon_patch:
+        a.image = moon_patched(a.image)
     m = macho.MachO(a.image)
     funcs = m.functions()
     if a.sample:
