@@ -219,6 +219,18 @@ static void *plugin_handle(const char *name) {
     fprintf(stderr, "[plugin] %s -> stand-in module (all functions return 0)\n", name);
     return (void *)(uintptr_t)(PLUGIN_BASE + 0x1000u * (unsigned)plugin_count++);
 }
+// Wwise's C# side is SWIG: a constructor's native half returns the new object, and a getter of a
+// nested settings struct a pointer into its parent. NULL from those made the bindings hand back
+// null objects, and Wwise's bootstrap threw before its event system was set up (then the game
+// threw on every sound, every physics step). Zeroed memory stands in for them instead.
+static WINAPI void *swig_object_stub(void) { return calloc(1, 1024); }
+int bridge_pinvoke_returns_ptr(const char *klass, const char *method) __attribute__((weak));   // bridge/callbacks.c
+static int swig_returns_object(const char *name) {
+    if (strncmp(name, "CSharp_", 7)) return 0;
+    if (!strncmp(name, "CSharp_new_", 11)) return 1;
+    // Anything else its C# declaration says returns a pointer (a nested struct's getter, ...).
+    return &bridge_pinvoke_returns_ptr && bridge_pinvoke_returns_ptr("AkSoundEnginePINVOKE", name);
+}
 static void *plugin_proc(void *mod, const char *name) {
     uintptr_t i = ((uintptr_t)mod - PLUGIN_BASE) / 0x1000u;
     if (!ret0_stub) {
@@ -232,6 +244,10 @@ static void *plugin_proc(void *mod, const char *name) {
     if (!strncmp(name, "g_", 2)) {            // a data export (Wwise's g_pAKPluginList): there is none
         fprintf(stderr, "[plugin] %s!%s -> NULL (data)\n", i < (uintptr_t)plugin_count ? plugin_names[i] : "?", name);
         return NULL;
+    }
+    if (swig_returns_object(name)) {
+        fprintf(stderr, "[plugin] %s!%s -> a zeroed object\n", i < (uintptr_t)plugin_count ? plugin_names[i] : "?", name);
+        return (void *)swig_object_stub;
     }
     fprintf(stderr, "[plugin] %s!%s -> returns 0\n", i < (uintptr_t)plugin_count ? plugin_names[i] : "?", name);
     return ret0_stub;

@@ -238,6 +238,20 @@ static Il2CppClass *sig_class(const char *qualified) {     // "Ns.Outer/Inner"
     }
     return k;
 }
+// Does the P/Invoke declaration klass::method return a pointer (IntPtr)? Wwise's SWIG bindings
+// return their objects that way (loader/shims.c's stand-ins hand out zeroed memory for them).
+int bridge_pinvoke_returns_ptr(const char *klass, const char *method) {
+    Il2CppClass *k = sig_class(klass);
+    if (!k) return 0;
+    void *iter = NULL;
+    const MethodInfo *m;
+    while ((m = il2cpp_class_get_methods(k, &iter)))
+        if (!strcmp(il2cpp_method_get_name(m), method)) {
+            const Il2CppType *t = il2cpp_method_get_return_type(m);
+            return t && il2cpp_type_get_type(t) == 0x18;      // IL2CPP_TYPE_I (IntPtr)
+        }
+    return 0;
+}
 static char sig_kind(const Il2CppType *t) {
     if (!t) return 'V';
     if (il2cpp_type_is_byref(t)) return 'I';
