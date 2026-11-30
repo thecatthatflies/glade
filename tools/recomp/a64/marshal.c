@@ -128,9 +128,33 @@ static const int int_regs[6] = {RDI, RSI, RDX, RCX, R8, R9};
 
 // Calls native fn from lifted code with the arguments of `types` (an Objective-C method type
 // encoding: result first, then each argument). Returns 0, or -1 if the encoding can't be handled.
+// A type encoding parsed once per thread: the result, and each argument with a size, with whether
+// it can carry a block or code pointer. (Runtime encodings are stable strings: keyed by pointer.)
+#define MAXARGS 24
+typedef struct { const char *types; int n; ty res; ty args[MAXARGS]; char code[MAXARGS]; } parsed_types;
+static const parsed_types *parse_types(const char *types) {
+    static __thread parsed_types cache[64];
+    parsed_types *e = &cache[((uintptr_t)types >> 3) & 63];
+    if (e->types == types) return e;
+    const char *p = describe(types, &e->res);
+    int n = 0;
+    while (*p) {
+        const char *q = skip_quals(p);
+        int code_like = (q[0] == '@' && q[1] == '?') || (q[0] == '^' && (q[1] == '?' || q[1] == 'v')) || q[0] == '?';
+        ty a;
+        p = describe(p, &a);
+        if (!a.size) continue;
+        if (n == MAXARGS) { e->types = NULL; return NULL; }
+        e->args[n] = a, e->code[n++] = (char)code_like;
+    }
+    e->n = n, e->types = types;
+    return e;
+}
+
 int a64_call_typed(cpu_t *c, void *fn, const char *types) {
-    ty res;
-    const char *p = describe(types, &res);
+    const parsed_types *pt = parse_types(types);
+    if (!pt) return -1;
+    ty res = pt->res;
     uint64_t sp = c->gpr[RSP];               // [sp]: return address; stack arguments from sp + 8
     unsigned gi = 0, si = 0;                 // System V registers used
     uint64_t sstack = sp + 8;                // next System V stack argument
@@ -144,12 +168,9 @@ int a64_call_typed(cpu_t *c, void *fn, const char *types) {
     static __thread uint8_t big[16][64];     // copies of large arguments AAPCS64 passes by pointer
     unsigned nbig = 0;
     unsigned maybe_code = 0;                 // x registers holding a block or a pointer that may be code
-    while (*p) {
-        ty a;
-        const char *q = skip_quals(p);       // a block ('@?'), a function or untyped pointer ('^?', '^v'), unknown ('?')
-        int code_like = (q[0] == '@' && q[1] == '?') || (q[0] == '^' && (q[1] == '?' || q[1] == 'v')) || q[0] == '?';
-        p = describe(p, &a);
-        if (!a.size) continue;
+    for (int ai = 0; ai < pt->n; ai++) {
+        ty a = pt->args[ai];
+        int code_like = pt->code[ai];        // a block ('@?'), a function or untyped pointer ('^?', '^v'), unknown ('?')
         uint8_t buf[64] = {0};
         if (a.size > sizeof buf) return -1;
         // Fetch from System V.

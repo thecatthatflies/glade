@@ -56,7 +56,68 @@ static int name_may_block(const char *name) {
     return 0;
 }
 
+// ---- hot simple imports ----------------------------------------------------------------------
+// Imports lifted code calls tens of thousands of times a frame (memcpy, objc_retain/release,
+// autorelease pools, OSAtomic*): called straight from the System V registers, without the
+// generic path's argument copying and callback checks. Each pops its return address.
+id objc_retain(id); void objc_release(id); id objc_autorelease(id);      // (libobjc exports these;
+id objc_retainAutoreleasedReturnValue(id); id objc_autoreleaseReturnValue(id);   //  no public header)
+void *objc_autoreleasePoolPush(void); void objc_autoreleasePoolPop(void *);
+#define ARG(i) (c->gpr[(const int[]){RDI, RSI, RDX, RCX, R8, R9}[i]])
+#define RET(v) do { c->gpr[RAX] = (uint64_t)(v); c->gpr[RSP] += 8; } while (0)
+#define P(i) ((void *)(uintptr_t)ARG(i))
+static void f_memcpy(cpu_t *c) { RET(memcpy(P(0), P(1), (size_t)ARG(2))); }
+static void f_memmove(cpu_t *c) { RET(memmove(P(0), P(1), (size_t)ARG(2))); }
+static void f_memset(cpu_t *c) { RET(memset(P(0), (int)ARG(1), (size_t)ARG(2))); }
+static void f_memcmp(cpu_t *c) { RET((uint32_t)memcmp(P(0), P(1), (size_t)ARG(2))); }
+static void f_strlen(cpu_t *c) { RET(strlen(P(0))); }
+static void f_strcmp(cpu_t *c) { RET((uint32_t)strcmp(P(0), P(1))); }
+static void f_objc_retain(cpu_t *c) { RET(objc_retain((id)P(0))); }
+static void f_objc_release(cpu_t *c) { objc_release((id)P(0)); RET(0); }
+static void f_objc_autorelease(cpu_t *c) { RET(objc_autorelease((id)P(0))); }
+static void f_objc_retainAutoreleasedReturnValue(cpu_t *c) { RET(objc_retainAutoreleasedReturnValue((id)P(0))); }
+static void f_objc_autoreleaseReturnValue(cpu_t *c) { RET(objc_autoreleaseReturnValue((id)P(0))); }
+static void f_objc_autoreleasePoolPush(cpu_t *c) { RET(objc_autoreleasePoolPush()); }
+static void f_objc_autoreleasePoolPop(cpu_t *c) { objc_autoreleasePoolPop(P(0)); RET(0); }
+static void f_OSAtomicAdd32Barrier(cpu_t *c) { RET((uint32_t)__atomic_add_fetch((int32_t *)P(1), (int32_t)ARG(0), __ATOMIC_SEQ_CST)); }
+static void f_OSAtomicAdd32(cpu_t *c) { RET((uint32_t)__atomic_add_fetch((int32_t *)P(1), (int32_t)ARG(0), __ATOMIC_RELAXED)); }
+static void f_OSAtomicIncrement32Barrier(cpu_t *c) { RET((uint32_t)__atomic_add_fetch((int32_t *)P(0), 1, __ATOMIC_SEQ_CST)); }
+static void f_OSAtomicDecrement32Barrier(cpu_t *c) { RET((uint32_t)__atomic_sub_fetch((int32_t *)P(0), 1, __ATOMIC_SEQ_CST)); }
+static void f_OSAtomicCompareAndSwap32Barrier(cpu_t *c) {
+    int32_t old = (int32_t)ARG(0);
+    RET(__atomic_compare_exchange_n((int32_t *)P(2), &old, (int32_t)ARG(1), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0);
+}
+static void f_OSAtomicCompareAndSwapPtrBarrier(cpu_t *c) {
+    void *old = P(0);
+    RET(__atomic_compare_exchange_n((void **)P(2), &old, P(1), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0);
+}
+static void f_OSAtomicCompareAndSwap64Barrier(cpu_t *c) {
+    int64_t old = (int64_t)ARG(0);
+    RET(__atomic_compare_exchange_n((int64_t *)P(2), &old, (int64_t)ARG(1), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0);
+}
+static void f_OSAtomicAdd64Barrier(cpu_t *c) { RET(__atomic_add_fetch((int64_t *)P(1), (int64_t)ARG(0), __ATOMIC_SEQ_CST)); }
+static void f_OSMemoryBarrier(cpu_t *c) { __atomic_thread_fence(__ATOMIC_SEQ_CST); RET(0); }
+static void f_pthread_getspecific(cpu_t *c) { RET(pthread_getspecific((pthread_key_t)ARG(0))); }
+static void f_pthread_mutex_lock(cpu_t *c) { RET((uint32_t)pthread_mutex_lock((pthread_mutex_t *)P(0))); }
+static void f_pthread_mutex_unlock(cpu_t *c) { RET((uint32_t)pthread_mutex_unlock((pthread_mutex_t *)P(0))); }
+static void f_pthread_self(cpu_t *c) { RET(pthread_self()); }
+#undef P
+static const struct { const char *name; void (*fn)(cpu_t *); } fast_imports[] = {
+#define F(n) {"_" #n, f_##n}
+    F(memcpy), F(memmove), F(memset), F(memcmp), F(strlen), F(strcmp), F(objc_retain), F(objc_release),
+    F(objc_autorelease), F(objc_retainAutoreleasedReturnValue), F(objc_autoreleaseReturnValue),
+    F(objc_autoreleasePoolPush), F(objc_autoreleasePoolPop), F(OSAtomicAdd32Barrier), F(OSAtomicAdd32),
+    F(OSAtomicIncrement32Barrier), F(OSAtomicDecrement32Barrier), F(OSAtomicCompareAndSwap32Barrier),
+    F(OSAtomicCompareAndSwapPtrBarrier), F(OSAtomicCompareAndSwap64Barrier), F(OSAtomicAdd64Barrier),
+    F(OSMemoryBarrier), F(pthread_getspecific), F(pthread_mutex_lock), F(pthread_mutex_unlock), F(pthread_self),
+#undef F
+};
+
 void a64_classify(x_import *im) {
+    static int nofast = -1;
+    if (nofast < 0) nofast = getenv("GLADE_NO_FAST_IMPORTS") != NULL;
+    for (size_t i = 0; !nofast && i < sizeof fast_imports / sizeof *fast_imports; i++)
+        if (im->fn && !strcmp(im->name, fast_imports[i].name)) im->fast = fast_imports[i].fn;
     if (!strncmp(im->name, "_objc_msgSend", 13))    // 1, and what call_objc needs of the name
         im->objc = 1 | (strstr(im->name, "stret") ? 2 : 0) | (strstr(im->name, "Super") ? 4 : 0) |
                    (strstr(im->name, "fixup") ? 8 : 0) | (strstr(im->name, "Super2") ? 16 : 0);
@@ -255,6 +316,32 @@ static void frame_meter(void) {
     sum += dt;
     if (++n, sum >= 1.0) {
         fprintf(stderr, "[fps] t=%.0f %.1f fps, mean %.1f ms, worst %.1f ms\n", t - start, n / sum, 1e3 * sum / n, 1e3 * worst);
+        static int stats = -1;
+        static double frames_acc;
+        if (stats < 0) stats = getenv("GLADE_IMPORT_STATS") != NULL;
+        frames_acc += n;
+        if (stats && (int)(t - start) % 10 == 0) {   // the imports called most per frame since the last report
+            static uint64_t *last;
+            if (!last) last = calloc(x_nimports, sizeof *last);
+            unsigned top[12] = {0};
+            uint64_t d[12] = {0};
+            for (unsigned i = 0; i < x_nimports; i++) {
+                uint64_t v = x_imports[i].calls - last[i];
+                for (int k = 0; k < 12; k++)
+                    if (v > d[k]) {
+                        memmove(&d[k + 1], &d[k], (11 - k) * sizeof *d);
+                        memmove(&top[k + 1], &top[k], (11 - k) * sizeof *top);
+                        d[k] = v, top[k] = i;
+                        break;
+                    }
+                last[i] = x_imports[i].calls;
+            }
+            fprintf(stderr, "[imports] per frame:");
+            for (int k = 0; k < 12 && d[k]; k++) fprintf(stderr, " %s %.0f", x_imports[top[k]].name, d[k] / frames_acc);
+            fprintf(stderr, "\n");
+            frames_acc = 0;
+        }
+
         n = 0, sum = worst = 0;
     }
 }
@@ -571,6 +658,13 @@ static void call_import(cpu_t *c, x_import *im) {
 }
 static void call_import_inner(cpu_t *c, x_import *im) {
     im->calls++;
+    if (im->fast) {                          // (callbacks from it, e.g. a dealloc that objc_release
+        uint64_t prev = a64_guest_sp();      //  runs, continue below this frame, as in call_generic)
+        a64_set_guest_sp(c->gpr[RSP]);
+        im->fast(c);
+        a64_set_guest_sp(prev);
+        return;
+    }
     if (im->plain) { call_generic_b(c, im->fn, im->may_block); return; }
     if (im->objc && call_objc(c, im)) return;
     // ___chkstk_darwin (____chkstk_darwin as a symbol) probes the stack pages below rsp for a frame of rax bytes and returns with
@@ -695,7 +789,15 @@ static uint64_t native_kind(uint64_t target) {
     return kind;
 }
 
+// Where a call target ended up being an import (its marker, or a stub in an image that jumps to
+// one): per thread, so the stub is followed once, not on every call.
+static __thread struct { uint64_t target; x_import *im; } import_cache[1024];
 void a64_native_call(cpu_t *c, uint64_t target) {
+    unsigned ck = (unsigned)((target >> 2) ^ (target >> 12)) & 1023;
+    static int nocache = -1;
+    if (nocache < 0) nocache = getenv("GLADE_NO_FAST_IMPORTS") != NULL;
+    if (!nocache && import_cache[ck].target == target) { call_import(c, import_cache[ck].im); return; }
+    uint64_t orig = target;
     for (unsigned i = 0; i < nintercepts; i++)
         if (intercepts[i].addr == target) { intercepts[i].fn(c); return; }
     uint64_t t = a64_tramp_target((const void *)(uintptr_t)target);
@@ -704,7 +806,9 @@ void a64_native_call(cpu_t *c, uint64_t target) {
     if (lf) { lf(c); return; }
     for (int hops = 0; hops < 4; hops++) {
         if (target - x_marker_base < 16ull * x_nimports) {
-            call_import(c, &x_imports[(target - x_marker_base) / 16]);
+            x_import *im = &x_imports[(target - x_marker_base) / 16];
+            import_cache[ck].target = orig, import_cache[ck].im = im;
+            call_import(c, im);
             return;
         }
         // A stub (jmp [rip + slot]) in the image: follow its pointer, bound to an import marker

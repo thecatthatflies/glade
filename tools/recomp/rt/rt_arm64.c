@@ -71,6 +71,22 @@ uint64_t rt_watch[16];
 unsigned rt_nwatch;
 void (*rt_watcher)(cpu_t *c, unsigned which, int after);
 
+void rt_call_site(cpu_t *c, uint64_t target, uint64_t slide, const lifted_entry **site) {
+    if (!rt_nwatch)
+        for (unsigned k = 0; k < nimages; k++) {
+            const rt_image *im = &images[k];
+            if (im->slide != slide || im->enabled) continue;
+            uint64_t v = target - slide;
+            if (v < im->lo || v > im->hi) continue;
+            long i = find(im, v);
+            if (i < 0) continue;
+            *site = &im->table[i];
+            im->table[i].fn(c);
+            return;
+        }
+    rt_call(c, target);
+}
+
 void rt_call(cpu_t *c, uint64_t target) {
     for (unsigned i = 0; i < rt_nwatch; i++)
         if (rt_watch[i] == target) {

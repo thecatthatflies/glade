@@ -151,6 +151,11 @@ lifted_fn rt_lookup(uint64_t va) {
     return f;
 }
 
+void rt_call_site(cpu_t *c, uint64_t target, uint64_t slide, const lifted_entry **site) {
+    (void)slide, (void)site;                 // (x86: no caching; the lookup is cheap next to a crossing)
+    rt_call(c, target);
+}
+
 void rt_call(cpu_t *c, uint64_t target) {
     lifted_fn f = rt_lookup(target);
     // Read once: getenv takes libc's environment lock, and the garbage collector suspends threads

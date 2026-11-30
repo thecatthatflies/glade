@@ -155,6 +155,15 @@ void rt_frame_pop(rt_frame *f);
 void rt_resume(const cpu_t *ctx, uint64_t rip) __attribute__((noreturn));
 
 // ---- memory -------------------------------------------------------------------------------
+// The thread's own stack (rsp-relative operands, push/pop/call): plain accesses even with RT_TSO.
+#define LDS8(a)  (*(const uint8_t *)(uintptr_t)(a))
+#define LDS16(a) ({ uint16_t _v; memcpy(&_v, (const void *)(uintptr_t)(a), 2); _v; })
+#define LDS32(a) ({ uint32_t _v; memcpy(&_v, (const void *)(uintptr_t)(a), 4); _v; })
+#define LDS64(a) ({ uint64_t _v; memcpy(&_v, (const void *)(uintptr_t)(a), 8); _v; })
+#define STS8(a, v)  (*(uint8_t *)(uintptr_t)(a) = (uint8_t)(v))
+#define STS16(a, v) do { uint16_t _v = (uint16_t)(v); memcpy((void *)(uintptr_t)(a), &_v, 2); } while (0)
+#define STS32(a, v) do { uint32_t _v = (uint32_t)(v); memcpy((void *)(uintptr_t)(a), &_v, 4); } while (0)
+#define STS64(a, v) do { uint64_t _v = (uint64_t)(v); memcpy((void *)(uintptr_t)(a), &_v, 8); } while (0)
 #if defined(RT_TSO) && defined(__aarch64__)
 // x86's memory order on arm64 (built with -DRT_TSO): x86 code relies on its loads not passing
 // earlier loads and its stores not passing earlier stores (a lock-free queue publishes with a
@@ -301,6 +310,9 @@ int rt_patch(uint64_t va, lifted_fn f);
 extern uint64_t rt_entries;                  // entries into lifted code from original code
 // The lifted functions: generated, sorted by address.
 typedef struct { uint64_t va; lifted_fn fn; } lifted_entry;
+// A computed call from a call site that caches its target: calls target like rt_call and, when
+// it is a lifted function of the image at `slide`, stores its table entry in *site.
+void rt_call_site(cpu_t *c, uint64_t target, uint64_t slide, const lifted_entry **site);
 extern const lifted_entry lifted_table[];
 // Direct calls between lifted functions (lift.resolve_direct) go through this: one byte per
 // lifted_table entry, NULL meaning all enabled. The mod sets it before any lifted code runs.

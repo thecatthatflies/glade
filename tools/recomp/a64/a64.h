@@ -24,6 +24,7 @@ typedef struct {
     int kind, nfixed, fmt;                   // IMP_*; fixed arguments (va_list: its position); format position
     int plain;                               // nothing special about it: straight to the generic call
     int objc;                                // objc_msgSend and friends (thunk.c's call_objc)
+    void (*fast)(cpu_t *);                   // a hand-written thunk for a hot simple import (thunk.c)
     int may_block;                           // could take a block (dispatch, CF/NS, ...): arguments are checked for one
     uint64_t calls;
 } x_import;

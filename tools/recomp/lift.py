@@ -243,8 +243,15 @@ def parse_operand(text, next_va):
             parts.append(f"{r(index)} * {scale}" if scale != 1 else r(index))
         if disp:
             parts.append(f"0x{disp & (2**64 - 1):x}ull")
-        return Operand("mem", size, addr=" + ".join(parts) or "0")
+        # rsp-relative: the thread's own stack, which no other thread reads under it, so these
+        # need no x86 memory-order treatment (recomp.h's LDS/STS).
+        return Operand("mem", size, addr=" + ".join(parts) or "0", stack=(base == 4 and index is None and not gs))
     raise Unsupported(f"operand {t!r}")
+
+
+def sfx(op):
+    """LD/ST, or LDS/STS for a stack operand."""
+    return "S" if getattr(op, "stack", False) else ""
 
 
 def read(op, size=None):
@@ -256,7 +263,7 @@ def read(op, size=None):
         if op.high:
             return f"(({r(op.reg)} >> 8) & 0xff)"
         return r(op.reg) if size == 8 else f"({r(op.reg)} & {MASK[size]})"
-    return f"(uint64_t)LD{size * 8}({op.addr})"
+    return f"(uint64_t)LD{sfx(op)}{size * 8}({op.addr})"
 
 
 def write(op, value, size=None):
@@ -271,7 +278,7 @@ def write(op, value, size=None):
             return f"{x} = (uint32_t)({value});"           # 32-bit writes clear the upper half
         return f"{x} = ({x} & ~{MASK[size]}) | ((uint64_t)({value}) & {MASK[size]});"
     if op.kind == "mem":
-        return f"ST{size * 8}({op.addr}, {value});"
+        return f"ST{sfx(op)}{size * 8}({op.addr}, {value});"
     raise Unsupported("write to immediate")
 
 
@@ -348,9 +355,9 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
     if mn in ("pushfq", "pushf"):             # RtlCaptureContext-style: EFLAGS from the lazy flags (IF set)
         return ("{ uint64_t f_ = 0x202 | f_cf(fk, fa, fb, fr, fsz) | (f_pf(fk, fa, fb, fr, fsz) << 2) | "
                 "(f_af(fk, fa, fb, fr, fsz) << 4) | (f_zf(fk, fa, fb, fr, fsz) << 6) | (f_sf(fk, fa, fb, fr, fsz) << 7) | "
-                "((uint64_t)f_of(fk, fa, fb, fr, fsz) << 11); r4_ -= 8; ST64(r4_, f_); }")
+                "((uint64_t)f_of(fk, fa, fb, fr, fsz) << 11); r4_ -= 8; STS64(r4_, f_); }")
     if mn in ("popfq", "popf"):               # back into lazy flags (OF and AF aren't kept)
-        return ("{ uint64_t f_ = LD64(r4_); r4_ += 8; fk = FK_RAW; "
+        return ("{ uint64_t f_ = LDS64(r4_); r4_ += 8; fk = FK_RAW; "
                 "fb = ((f_ >> 6) & 1) | (((f_ >> 2) & 1) << 1) | ((f_ & 1) << 2) | (((f_ >> 7) & 1) << 3); }")
     if mn == "lahf":                          # ah = SF ZF 0 AF 0 PF 1 CF
         return ("r0_ = (r0_ & ~0xff00ull) | ((uint64_t)((f_sf(fk, fa, fb, fr, fsz) << 7) | (f_zf(fk, fa, fb, fr, fsz) << 6) | "
@@ -474,10 +481,10 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
     if mn == "push":
         (s,) = o
         v = imm_for(s, 8) if s.kind == "imm" else read(s, 8)
-        return f"{{ uint64_t v_ = {v}; r4_ -= 8; ST64(r4_, v_); }}"
+        return f"{{ uint64_t v_ = {v}; r4_ -= 8; STS64(r4_, v_); }}"
     if mn == "pop":
         (d,) = o
-        return f"{{ uint64_t v_ = LD64(r4_); r4_ += 8; {write(d, 'v_')} }}"
+        return f"{{ uint64_t v_ = LDS64(r4_); r4_ += 8; {write(d, 'v_')} }}"
     if mn == "xchg":
         d, s = two()
         return f"{{ uint64_t x_ = {read(d)}, y_ = {read(s)}; {write(d, 'y_')} {write(s, 'x_')} }}"
@@ -494,10 +501,16 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
         tgt = re.match(r"0x([0-9a-f]+)", ops.strip())
         texpr = absolute(int(tgt.group(1), 16)) if tgt else read(t, 8)
         mark = f"/*D:{int(tgt.group(1), 16) & (2**64 - 1):x}*/" if tgt else ""    # see resolve_direct
-        return (f"{{ uint64_t t_ = {texpr}; r4_ -= 8; ST64(r4_, {absolute(next_va)}); {SPILL} "
-                f"{mark}rt_call(c, t_); {RELOAD} }}")
+        if tgt:
+            go = f"{mark}rt_call(c, t_);"
+        else:                                # computed target: the site remembers its last one (a
+            sl = "S_" if SLIDE[0] else "0"   # lifted function of this image) and calls it directly
+            go = (f"{{ static const lifted_entry *e_; const lifted_entry *ce_ = e_; "
+                  f"if (ce_ && ce_->va == t_ - {sl}) ce_->fn(c); else rt_call_site(c, t_, {sl}, &e_); }}")
+        return (f"{{ uint64_t t_ = {texpr}; r4_ -= 8; STS64(r4_, {absolute(next_va)}); {SPILL} "
+                f"{go} {RELOAD} }}")
     if mn == "leave":                        # mov rsp, rbp; pop rbp
-        return "r4_ = r5_; r5_ = LD64(r4_); r4_ += 8;"
+        return "r4_ = r5_; r5_ = LDS64(r4_); r4_ += 8;"
     # rcx-counted branches: no flags change. jrcxz/jecxz test rcx/ecx; loop* count rcx down.
     rcx_branch = {"jrcxz": ("", "(r1_ == 0)"), "jecxz": ("", "((uint32_t)r1_ == 0)"),
                   "loop": ("r1_ -= 1; ", "(r1_ != 0)"), "loope": ("r1_ -= 1; ", "(r1_ != 0 && CC_E)"),
@@ -594,7 +607,7 @@ def lift_vector(mn, o):
         lane, n, _ = SCALAR[mn[-2:]]
         d, s_ = o
         if d.kind == "mem":
-            return f"ST{n * 8}({d.addr}, x{s_.reg}_.{'u' if n == 4 else 'q'}[0]);"
+            return f"ST{sfx(d)}{n * 8}({d.addr}, x{s_.reg}_.{'u' if n == 4 else 'q'}[0]);"
         if s_.kind == "mem":
             return f"x{d.reg}_ = LDX({s_.addr}, {n});"
         return f"x{d.reg}_.{'u' if n == 4 else 'q'}[0] = x{s_.reg}_.{'u' if n == 4 else 'q'}[0];"
@@ -606,7 +619,7 @@ def lift_vector(mn, o):
                 return f"x{d.reg}_ = XQ(x{s_.reg}_.q[0]);"
             return f"x{d.reg}_ = {xget(s_, n) if s_.kind == 'mem' else f'XQ({read(s_, n)})'};"
         lanes = f"x{s_.reg}_.{'u' if n == 4 else 'q'}[0]"
-        return f"ST{n * 8}({d.addr}, {lanes});" if d.kind == "mem" else write(d, lanes, n)
+        return f"ST{sfx(d)}{n * 8}({d.addr}, {lanes});" if d.kind == "mem" else write(d, lanes, n)
     if mn in BITWISE:
         d, s_ = o
         op = BITWISE[mn]
@@ -734,7 +747,7 @@ def lift_vector_more(mn, o):
         d, s_ = o
         q = 0 if mn[3] == "l" else 1
         if d.kind == "mem":
-            return f"ST64({d.addr}, x{s_.reg}_.q[{q}]);"
+            return f"ST{sfx(d)}64({d.addr}, x{s_.reg}_.q[{q}]);"
         return f"x{d.reg}_.q[{q}] = {read(s_, 8)};"
     if mn in ("movhlps", "movlhps"):
         d, s_ = o
