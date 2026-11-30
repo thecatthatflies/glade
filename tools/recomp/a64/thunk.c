@@ -99,6 +99,7 @@ static const int int_regs[6] = {RDI, RSI, RDX, RCX, R8, R9};
 // block is patched in place, as its layout is the same on both architectures.
 static void *block_isa[3];
 static int in_image_code(uint64_t v) {
+    if (v - a64_code_lo >= a64_code_hi - a64_code_lo) return 0;   // (most arguments: data, small ints)
     const x_image *im = a64_image_at(v);
     return im && v >= im->text_lo && v < im->text_hi;
 }
@@ -163,8 +164,8 @@ static void wrap_args(a64_regs *in) {
 static void call_generic_b(cpu_t *c, void *fn, int blocks);
 static void call_generic(cpu_t *c, void *fn) { call_generic_b(c, fn, 1); }
 static void call_generic_b(cpu_t *c, void *fn, int blocks) {
-    a64_regs in, out;
-    memset(&in, 0, sizeof in);
+    a64_regs in, out;                        // (every field a64_call reads is set: no memset)
+    in.x[8] = 0;
     for (int i = 0; i < 6; i++) in.x[i] = c->gpr[int_regs[i]];
     uint64_t sp = c->gpr[RSP];               // [sp] is the return address the lifted caller pushed
     in.x[6] = LD64(sp + 8);

@@ -50,6 +50,7 @@ void a64_native_call(cpu_t *c, uint64_t target);
 extern x_image *a64_main_image;              // the first x86 image (UnityPlayer)
 extern x_image *a64_images[8];               // every x86 image loaded (xload.c adds them)
 extern unsigned a64_nimages;
+extern uint64_t a64_code_lo, a64_code_hi;   // the span of all images' code (xload.c)
 x_image *a64_image_at(uint64_t addr);        // the x86 image holding addr, or NULL
 
 // Native code calling lifted code (reverse.c, tramp.S): a native entry point for lifted target

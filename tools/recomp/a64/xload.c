@@ -18,6 +18,7 @@
 
 #include "a64.h"
 
+uint64_t a64_code_lo, a64_code_hi;
 x_image *a64_images[8];
 unsigned a64_nimages;
 x_image *a64_image_at(uint64_t addr) {
@@ -343,6 +344,8 @@ int x_load(const char *path, x_image *img) {
     tlv_setup(img, mh);                      // after the binds (which bound the thunks to _tlv_bootstrap)
     free(file);
     if (a64_nimages < 8) a64_images[a64_nimages++] = img;
+    if (!a64_code_hi || img->text_lo < a64_code_lo) a64_code_lo = img->text_lo;
+    if (img->text_hi > a64_code_hi) a64_code_hi = img->text_hi;
     fprintf(stderr, "[xload] %s at %p: %u new function imports (%u binds not found natively)\n",
             strrchr(path, '/') ? strrchr(path, '/') + 1 : path, base, x_nimports - before, unresolved);
     return 0;

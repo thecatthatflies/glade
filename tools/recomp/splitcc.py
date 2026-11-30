@@ -39,7 +39,7 @@ def main():
     ap.add_argument("--obj", required=True)
     ap.add_argument("--pieces", type=int, default=16)
     ap.add_argument("-j", type=int, default=8)
-    ap.add_argument("--timeout", type=int, default=300)
+    ap.add_argument("--timeout", type=int, default=1500)   # (a giant function can take minutes under load)
     a = ap.parse_args()
     rt = os.path.join(HERE, "rt")
     tmp = os.path.join(a.obj, "split")
