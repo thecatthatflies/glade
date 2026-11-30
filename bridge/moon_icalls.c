@@ -1855,7 +1855,10 @@ void *moon_wrap_icall(const char *name, void *mac_fn) {
     // object. Moon's NanoProfiler calls both every frame, so report "no timings".
     if (!strcmp(name, "UnityEngine.FrameTimingManager::CaptureFrameTimings")) return (void *)frame_timings_capture;
     if (!strcmp(name, "UnityEngine.FrameTimingManager::GetLatestTimings")) return (void *)frame_timings_latest;
-    if (!strcmp(name, "UnityEngine.Playables.PlayableHandle::GetPlayableType_Injected")) {
+    // Off by default: with the stand-ins reported as verlet playables, the game puts them in Ori's
+    // animation graph, where they leave the verlet chains (the tail) in their rest pose: a stiff
+    // rod. Without it the game's IsPlayableOfType check throws and it animates them as before.
+    if (getenv("GLADE_VERLET_TYPE") && !strcmp(name, "UnityEngine.Playables.PlayableHandle::GetPlayableType_Injected")) {
         real_get_playable_type = mac_fn; return (void *)ov_get_playable_type;
     }
     if (!strcmp(name, "UnityEngine.Renderer::set_enabled")) { real_ren_set_enabled = mac_fn; return (void *)ov_ren_set_enabled; }

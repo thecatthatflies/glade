@@ -57,6 +57,9 @@ static int name_may_block(const char *name) {
 }
 
 void a64_classify(x_import *im) {
+    if (!strncmp(im->name, "_objc_msgSend", 13))    // 1, and what call_objc needs of the name
+        im->objc = 1 | (strstr(im->name, "stret") ? 2 : 0) | (strstr(im->name, "Super") ? 4 : 0) |
+                   (strstr(im->name, "fixup") ? 8 : 0) | (strstr(im->name, "Super2") ? 16 : 0);
     if (!im->fn) { im->kind = IMP_MISSING; return; }
     for (size_t i = 0; i < sizeof variadic / sizeof *variadic; i++)
         if (!strcmp(im->name, variadic[i].name)) { im->kind = IMP_VARIADIC; im->nfixed = variadic[i].nfixed; im->fmt = variadic[i].fmt; return; }
@@ -65,7 +68,6 @@ void a64_classify(x_import *im) {
     const char *n = im->name + 1;
     if (strstr(n, "printf") || strstr(n, "scanf")) { im->kind = IMP_VALIST; im->fmt = 0; return; }   // unknown one: reports itself
     im->kind = IMP_GENERIC;
-    im->objc = !strncmp(im->name, "_objc_msgSend", 13);
     // Blocks are only passed to a few families of C functions; checking every argument of every
     // other call (memcpy, pthread_*, ...) for one was a good part of a render thread's time.
     im->may_block = name_may_block(im->name);
@@ -258,8 +260,8 @@ static void frame_meter(void) {
 
 static int call_objc(cpu_t *c, x_import *im) {
     const char *n = im->name;
-    if (strncmp(n, "_objc_msgSend", 13)) return 0;
-    int stret = strstr(n, "stret") != NULL, super = strstr(n, "Super") != NULL, fixup = strstr(n, "fixup") != NULL;
+    if (!im->objc) return 0;
+    int stret = im->objc & 2, super = im->objc & 4, fixup = im->objc & 8, super2 = im->objc & 16;
     int recv = stret ? RSI : RDI, selr = stret ? RDX : RSI;
     if (fixup) c->gpr[selr] = LD64(c->gpr[selr] + 8);   // {imp, sel}: its selector (registered at load)
     SEL sel = (SEL)(uintptr_t)c->gpr[selr];
@@ -267,13 +269,13 @@ static int call_objc(cpu_t *c, x_import *im) {
     if (super) {                             // struct objc_super { receiver; class (current, for Super2) }
         uint64_t sup = c->gpr[recv];
         cls = (Class)(uintptr_t)LD64(sup + 8);
-        if (strstr(n, "Super2")) cls = class_getSuperclass(cls);
+        if (super2) cls = class_getSuperclass(cls);
     } else if (c->gpr[recv]) {
         cls = object_getClass((id)(uintptr_t)c->gpr[recv]);
     }
-    static void *super2;
-    if (!super2) super2 = dlsym(RTLD_DEFAULT, "objc_msgSendSuper2");
-    void *fn = super ? (strstr(n, "Super2") ? super2 : (void *)objc_msgSendSuper) : (void *)objc_msgSend;
+    static void *super2_fn;
+    if (!super2_fn) super2_fn = dlsym(RTLD_DEFAULT, "objc_msgSendSuper2");
+    void *fn = super ? (super2 ? super2_fn : (void *)objc_msgSendSuper) : (void *)objc_msgSend;
     // What a (class, selector) needs is looked up once per thread: its type encoding and whether
     // it is one of the special kinds below (class_getInstanceMethod and the name checks on every
     // message were a good share of the render thread's time).
