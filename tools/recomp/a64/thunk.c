@@ -73,7 +73,7 @@ void a64_classify(x_import *im) {
     // one is called directly, without those name compares on every call.
     static const char *const special[] = {
         "____chkstk_darwin", "_NSLog", "_CFStringCreateWithFormat", "_CFStringAppendFormat", "_setjmp", "__setjmp",
-        "_longjmp", "__longjmp", "_sigaction", "_pthread_create", "_thread_get_state", "_mprotect", "_mmap",
+        "_longjmp", "__longjmp", "_sigaction", "_pthread_create", "_thread_get_state", "_mprotect", "_mmap", "___sincosf_stret",
     };
     static const char *const special_prefix[] = {"_unw_", "_objc_msgSend", "__dyld_", "_dl", "_CMTime", "_CGRectGetMid", "_CGDisplay"};
     for (size_t i = 0; i < sizeof special / sizeof *special; i++)
@@ -563,6 +563,9 @@ static void call_import(cpu_t *c, x_import *im) {
         {"_CMTimeMultiply", CMT CMT "i"}, {"_CMTimeMultiplyByFloat64", CMT CMT "d"}, {"_CMTimeCompare", "i" CMT CMT},
         {"_CMTimeGetSeconds", "d" CMT}, {"_CGRectGetMidX", "d" CGR}, {"_CGRectGetMidY", "d" CGR},
         {"_CGDisplayBounds", CGR "I"}, {"_CGDisplayScreenSize", "{CGSize=dd}I"},
+        // {sin, cos} of a float: packed in xmm0 on x86, s0 and s1 on arm64 (every rotation Unity
+        // builds from angles goes through it).
+        {"___sincosf_stret", "{?=ff}f"},
 #undef CMT
 #undef CGR
     };
