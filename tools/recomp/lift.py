@@ -48,10 +48,28 @@ CONDS = {"o": "O", "no": "NO", "b": "B", "c": "B", "nae": "B", "ae": "AE", "nb":
          "ge": "GE", "nl": "GE", "le": "LE", "ng": "LE", "g": "G", "nle": "G"}
 
 
-SPILL = (" ".join(f"c->gpr[{i}] = r{i}_;" for i in range(16)) + " "
-         + " ".join(f"memcpy(c->xmm[{i}], &x{i}_, 16);" for i in range(16)))
-RELOAD = (" ".join(f"r{i}_ = c->gpr[{i}];" for i in range(16)) + " "
-          + " ".join(f"memcpy(&x{i}_, c->xmm[{i}], 16);" for i in range(16)))
+def spill_code(gprs, xmms):
+    return (" ".join(f"c->gpr[{i}] = r{i}_;" for i in gprs) + " "
+            + " ".join(f"memcpy(c->xmm[{i}], &x{i}_, 16);" for i in xmms))
+
+
+def reload_code(gprs, xmms):
+    return (" ".join(f"r{i}_ = c->gpr[{i}];" for i in gprs) + " "
+            + " ".join(f"memcpy(&x{i}_, c->xmm[{i}], 16);" for i in xmms))
+
+
+SPILL_FULL = spill_code(range(16), range(16))
+RELOAD_FULL = reload_code(range(16), range(16))
+# Around a call, what the ABI lets the callee read and change: the callee reads its arguments
+# (and rsp, and rbp for frame walks) and returns in rax/rdx, xmm0/xmm1; it keeps the callee-saved
+# registers, and the caller-saved ones are garbage after it. So the caller's callee-saved values
+# stay in its locals (not stored), and only the results come back. Functions with resume points
+# (catch / setjmp continuations) store and reload everything: resuming there rebuilds their
+# registers from memory. (cpu_t order: rax rcx rdx rbx rsp rbp rsi rdi r8-r15.)
+CALL_SPILL = {"tsd": spill_code([0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11], range(8)),        # System V
+              "teb": spill_code([0, 1, 2, 4, 5, 8, 9, 10, 11], range(6))}               # Windows x64
+CALL_RELOAD = {"tsd": reload_code([0, 2, 4], [0, 1]), "teb": reload_code([0, 2, 4], [0, 1])}
+SPILL, RELOAD = SPILL_FULL, RELOAD_FULL      # (set per function by lift_function)
 
 
 def r(i):
@@ -506,7 +524,7 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
                 return f"switch ({idx}) {{ {cases} default: __builtin_trap(); }}"
             # Through memory or a register: a tail call (import thunk, vtable, a cached target).
             # The callee returns for us.
-            return f"{{ uint64_t t_ = {read(o[0], 8)}; {SPILL} rt_call(c, t_); {RELOAD} goto out; }}"
+            return f"{{ uint64_t t_ = {read(o[0], 8)}; {SPILL_FULL} rt_call(c, t_); {RELOAD_FULL} goto out; }}"
         target = int(t.group(1), 16)
         if target not in labels and any(a <= target < b for a, b in FUNC):
             raise Unsupported(f"jump to {target:#x}, between decoded instructions (data in the code?)")
@@ -515,7 +533,7 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
             # splits code), not a tail call. Running it through rt_call would break the frame.
             raise Unsupported(f"jump to {target:#x}, inside other code")
         if target not in labels:                 # a tail call to another function
-            tail = f"{{ {SPILL} /*D:{target:x}*/rt_call(c, {absolute(target)}); {RELOAD} goto out; }}"
+            tail = f"{{ {SPILL_FULL} /*D:{target:x}*/rt_call(c, {absolute(target)}); {RELOAD_FULL} goto out; }}"
             return tail if mn == "jmp" else f"if (CC_{CONDS[mn[1:]]}) {tail}"
         go = f"goto L_{target:x};"
         return go if mn == "jmp" else f"if (CC_{CONDS[mn[1:]]}) {go}"
@@ -1155,6 +1173,7 @@ GS = ["tsd"]
 # exception (catch continuations). Such a function keeps a frame record (rt_frame) so the runtime
 # can longjmp back into it (rt_resume).
 RESUME = {}
+NO_PARTIAL_SPILL = [False]                    # (debugging: every call stores and reloads everything)
 CUT_SAVED = []                               # functions whose tail the trailing cut would have dropped
 
 
@@ -1427,6 +1446,11 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
             if t:
                 targets.add(int(t.group(1), 16))
     resume = sorted(x for x in RESUME.get(start, ()) if x in labels)
+    global SPILL, RELOAD
+    if resume or GS[0] not in CALL_SPILL or NO_PARTIAL_SPILL[0]:
+        SPILL, RELOAD = SPILL_FULL, RELOAD_FULL
+    else:
+        SPILL, RELOAD = CALL_SPILL[GS[0]], CALL_RELOAD[GS[0]]
     targets |= set(resume)
     body = []
     locked = False
@@ -1462,7 +1486,7 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
     elif last not in ("ret", "jmp", "int3", "ud2", "hlt") and not is_rep_ret(insns[-1]):
         raise Unsupported("falls off the end")
     regs = ", ".join(f"r{i}_ = c->gpr[{i}]" for i in range(16))
-    store = SPILL
+    store = SPILL_FULL
     xmm = "; ".join(f"memcpy(&x{i}_, c->xmm[{i}], 16)" for i in range(16))
     return (f"void {PREFIX[0]}_{start:x}(cpu_t *c) {{\n"
             + (f"  const uint64_t S_ = {slide};\n" if slide else "") +

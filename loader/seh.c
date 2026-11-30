@@ -352,7 +352,7 @@ __attribute__((noreturn)) static void restore(CONTEXT64 *ctx, EXCREC *rec) {
 }
 
 static void dispatch(EXCREC *rec, CONTEXT64 *orig) {
-    CONTEXT64 ctx = *orig, next;
+    CONTEXT64 ctx = *orig, next, as_raised = *orig;
     DISPCTX d = {0};
     d.ContextRecord = &ctx;
     for (int depth = 0; depth < 4096; depth++) {
@@ -367,6 +367,10 @@ static void dispatch(EXCREC *rec, CONTEXT64 *orig) {
             rec->Flags &= EXC_NONCONTINUABLE;
             if (r == CONTINUE_EXECUTION) {
                 if (rec->Flags & EXC_NONCONTINUABLE) break;
+                // Continuing where RaiseException was called, with nothing changed (a __except
+                // filter that just wants execution to go on, as around MS_VC_EXCEPTION): return
+                // from it. (Lifted code can only be resumed at its catch points.)
+                if (!memcmp(orig, &as_raised, sizeof as_raised)) return;
                 restore(orig, NULL);
             }
             // CONTINUE_SEARCH; NESTED_EXCEPTION is treated the same (no nested dispatch tracking).
