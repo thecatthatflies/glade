@@ -544,7 +544,31 @@ static int a64_readable(uint64_t a, size_t n) {
 
 static void objc_variadic(cpu_t *c, void *fn, int nfixed, int fmt_arg);
 static int call_objc(cpu_t *c, x_import *im);
+static void call_import_inner(cpu_t *c, x_import *im);
+// GLADE_SLOW_CALLS=<ms>: debugging, log native calls taking longer than that (with the message's
+// selector for objc_msgSend), to see what a stall is made of.
 static void call_import(cpu_t *c, x_import *im) {
+    static double slow = -1;
+    if (slow < 0) { const char *e = getenv("GLADE_SLOW_CALLS"); slow = e ? atof(e) / 1e3 : 0; }
+    if (!slow) { call_import_inner(c, im); return; }
+    const char *what = im->name;
+    if (im->objc) {
+        uint64_t s = c->gpr[im->objc & 2 ? RDX : RSI];
+        if (im->objc & 8) s = LD64(s + 8);
+        what = sel_getName((SEL)(uintptr_t)s);
+    }
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    call_import_inner(c, im);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double dt = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) * 1e-9;
+    if (dt > slow) {
+        char tn[64] = "";
+        pthread_getname_np(pthread_self(), tn, sizeof tn);
+        fprintf(stderr, "[slow] %.1f ms %s (%s)\n", dt * 1e3, what, tn);
+    }
+}
+static void call_import_inner(cpu_t *c, x_import *im) {
     im->calls++;
     if (im->plain) { call_generic_b(c, im->fn, im->may_block); return; }
     if (im->objc && call_objc(c, im)) return;
