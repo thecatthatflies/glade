@@ -73,7 +73,7 @@ void a64_classify(x_import *im) {
     // one is called directly, without those name compares on every call.
     static const char *const special[] = {
         "____chkstk_darwin", "_NSLog", "_CFStringCreateWithFormat", "_CFStringAppendFormat", "_setjmp", "__setjmp",
-        "_longjmp", "__longjmp", "_sigaction", "_pthread_create", "_thread_get_state", "_mprotect", "_mmap", "___sincosf_stret",
+        "_longjmp", "__longjmp", "_sigaction", "_pthread_create", "_thread_get_state", "_mprotect", "_mmap", "___sincosf_stret", "_AudioUnitSetProperty",
     };
     static const char *const special_prefix[] = {"_unw_", "_objc_msgSend", "__dyld_", "_dl", "_CMTime", "_CGRectGetMid", "_CGDisplay"};
     for (size_t i = 0; i < sizeof special / sizeof *special; i++)
@@ -473,7 +473,8 @@ static int call_dyld(cpu_t *c, x_import *im) {
 // there): a mapping asked for at that base is the PE loader's, and where it lands is the slide its
 // lifted code needs (the host registers it then).
 uint64_t a64_pe_preferred;
-void (*a64_pe_mapped)(uint64_t base);
+void (*a64_pe_mapped)(uint64_t base, uint64_t size);
+int (*a64_late_image)(uint64_t target);   // the host: registers a plug-in DLL's lifted code on its first call
 static void fix_memory_call(cpu_t *c, x_import *im) {
     const char *n = im->name;
     if (!strcmp(n, "_mprotect") || !strcmp(n, "_mmap")) c->gpr[RDX] &= ~4ull;   // PROT_EXEC
@@ -609,9 +610,22 @@ static void call_import(cpu_t *c, x_import *im) {
     fix_thread_create(c, im, &thread_attr);
     if (call_thread_state(c, im)) return;
     fix_memory_call(c, im);
-    if (!strcmp(im->name, "_mmap") && a64_pe_preferred && c->gpr[RDI] == a64_pe_preferred) {
+    // AudioUnitSetProperty with a callback struct (SetRenderCallback 23, SetInputCallback 2005):
+    // the function pointer is inside the struct, not an argument, so it's wrapped here (in a
+    // copy: the unit copies the struct in).
+    if (!strcmp(im->name, "_AudioUnitSetProperty") && (c->gpr[RSI] == 23 || c->gpr[RSI] == 2005) && c->gpr[R8] && c->gpr[R9] >= 16) {
+        uint64_t cb[2] = {LD64(c->gpr[R8]), LD64(c->gpr[R8] + 8)};
+        cb[0] = wrap_code(cb[0], "audio unit callback");
+        uint64_t orig = c->gpr[R8];
+        c->gpr[R8] = (uint64_t)(uintptr_t)cb;
         call_generic(c, im->fn);
-        if (c->gpr[RAX] != ~0ull && a64_pe_mapped) a64_pe_mapped(c->gpr[RAX]);
+        (void)orig;
+        return;
+    }
+    if (!strcmp(im->name, "_mmap") && a64_pe_preferred && c->gpr[RDI] == a64_pe_preferred) {
+        uint64_t size = c->gpr[RSI];
+        call_generic(c, im->fn);
+        if (c->gpr[RAX] != ~0ull && a64_pe_mapped) a64_pe_mapped(c->gpr[RAX], size);
         return;
     }
     if (call_objc(c, im)) return;
@@ -685,6 +699,10 @@ void a64_native_call(cpu_t *c, uint64_t target) {
     // A native function reached through a pointer (dlsym, a callback table of our own code):
     // called as a C function with the generic register mapping. Whether it may take a block (by
     // its name, as for imports) is worked out once per address.
+    if (a64_late_image && a64_late_image(target)) {   // in a plug-in DLL mapped since: its table is in now
+        lifted_fn lf2 = rt_lookup(target);
+        if (lf2) { lf2(c); return; }
+    }
     uint64_t nk = native_kind(target);
     if (nk) {
         call_generic_b(c, (void *)(uintptr_t)target, nk == 2);

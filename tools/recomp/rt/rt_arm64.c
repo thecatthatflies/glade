@@ -14,11 +14,11 @@ const uint64_t *rt_teb_key_ptr;
 void (*rt_native_call)(cpu_t *c, uint64_t target);
 
 typedef struct { uint64_t slide, lo, hi; const lifted_entry *table; unsigned count; const unsigned char *enabled; } rt_image;
-static rt_image images[8];
+static rt_image images[32];
 static unsigned nimages;
 
 int rt_add_image(uint64_t slide, const lifted_entry *t, unsigned count, const unsigned char *enabled) {
-    if (nimages == sizeof images / sizeof *images) return -1;
+    if (nimages == sizeof images / sizeof *images) { fprintf(stderr, "[rt] too many images\n"); abort(); }
     images[nimages] = (rt_image){slide, count ? t[0].va : 1, count ? t[count - 1].va : 0, t, count, enabled};
     __atomic_store_n(&nimages, nimages + 1, __ATOMIC_RELEASE);
     return 0;

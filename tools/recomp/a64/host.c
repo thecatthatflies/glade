@@ -7,6 +7,7 @@
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <pthread.h>
+#include <strings.h>
 #include <unistd.h>
 #include <libgen.h>
 #include <mach-o/dyld.h>
@@ -124,9 +125,75 @@ static void *peek_thread(void *arg) {
     }
     return NULL;
 }
-static void pe_mapped(uint64_t base) {
-    static int once;                         // the first is GameAssembly.dll (plugin DLLs don't load: main)
-    if (once++) return;
+// The Wwise plug-in DLLs (tools/recomp/akrun.py): mapped by the bridge's PE loader after
+// GameAssembly.dll, at the same preferred base, so which DLL a mapping holds is found out on the
+// first call into it, by its PE header's time stamp and size.
+typedef struct { const char *name; uint32_t stamp, size; const lifted_entry *table; const unsigned *count; uint64_t *slide; } ak_image;
+extern const ak_image ak_images[] __attribute__((weak));
+extern const unsigned ak_image_count __attribute__((weak));
+static struct { uint64_t base, size; int done; } late[32];
+static unsigned nlate;
+static pthread_mutex_t late_lock = PTHREAD_MUTEX_INITIALIZER;
+static void intercept_crt(uint64_t base);
+static int late_image(uint64_t target) {
+    int found = 0;
+    pthread_mutex_lock(&late_lock);
+    for (unsigned i = 0; i < nlate; i++) {
+        if (late[i].done || target - late[i].base >= late[i].size) continue;
+        const uint8_t *b = (const uint8_t *)(uintptr_t)late[i].base;
+        uint32_t lfanew = *(const uint32_t *)(b + 0x3c), stamp = *(const uint32_t *)(b + lfanew + 8);
+        // The DLL's own name, from its export directory (plug-ins built together share a time
+        // stamp and can share a size): data directory 0 of the PE32+ optional header.
+        uint32_t exp = *(const uint32_t *)(b + lfanew + 24 + 112);
+        const char *dll = exp ? (const char *)(b + *(const uint32_t *)(b + exp + 12)) : "";
+        for (unsigned k = 0; &ak_image_count && k < ak_image_count; k++)
+            if (ak_images[k].stamp == stamp && ak_images[k].size == late[i].size && !strcasecmp(ak_images[k].name, dll)) {
+                *ak_images[k].slide = late[i].base - pe_preferred;
+                rt_add_image(*ak_images[k].slide, ak_images[k].table, *ak_images[k].count, NULL);
+                intercept_crt(late[i].base);
+                fprintf(stderr, "[host] %s at %#llx: %u lifted functions\n", ak_images[k].name,
+                        (unsigned long long)late[i].base, *ak_images[k].count);
+                found = 1;
+                break;
+            }
+        late[i].done = 1;                    // (a DLL with no lifted code: nothing more to do)
+    }
+    pthread_mutex_unlock(&late_lock);
+    return found;
+}
+// The same CRT routines in a plug-in DLL, found by their first bytes in its code sections.
+static void n_memset(cpu_t *c) {
+    memset((void *)(uintptr_t)c->gpr[RCX], (int)(c->gpr[RDX] & 0xff), (size_t)c->gpr[R8]);
+    c->gpr[RAX] = c->gpr[RCX];
+    c->gpr[RSP] += 8;
+}
+static void n_memmove(cpu_t *c) {
+    memmove((void *)(uintptr_t)c->gpr[RCX], (const void *)(uintptr_t)c->gpr[RDX], (size_t)c->gpr[R8]);
+    c->gpr[RAX] = c->gpr[RCX];
+    c->gpr[RSP] += 8;
+}
+static void intercept_crt(uint64_t base) {
+    const uint8_t *b = (const uint8_t *)(uintptr_t)base;
+    uint32_t pe = *(const uint32_t *)(b + 0x3c);
+    unsigned nsec = *(const uint16_t *)(b + pe + 6), opt = *(const uint16_t *)(b + pe + 20);
+    for (unsigned i = 0; i < nsec; i++) {
+        const uint8_t *sh = b + pe + 24 + opt + 40 * i;
+        uint32_t vsize = *(const uint32_t *)(sh + 8), rva = *(const uint32_t *)(sh + 12), flags = *(const uint32_t *)(sh + 36);
+        if (!(flags & 0x20000000)) continue;                     // IMAGE_SCN_MEM_EXECUTE
+        for (uint32_t o = rva; o + 16 <= rva + vsize; o += 16) {  // (functions are 16-byte aligned)
+            if (!memcmp(b + o, sig_memset, 16)) a64_intercept(base + o, n_memset);
+            else if (!memcmp(b + o, sig_memmove, 16)) a64_intercept(base + o, n_memmove);
+        }
+    }
+}
+static void pe_mapped(uint64_t base, uint64_t size) {
+    static int once;                         // the first is GameAssembly.dll, then plug-in DLLs
+    if (once++) {
+        pthread_mutex_lock(&late_lock);
+        if (nlate < 32) late[nlate].base = base, late[nlate].size = size, late[nlate++].done = 0;
+        pthread_mutex_unlock(&late_lock);
+        return;
+    }
     ga_slide = base - pe_preferred;
     if (g_lifted_table) rt_add_image(ga_slide, g_lifted_table, g_lifted_count, NULL);
     if (gx_lifted_table) rt_add_image(ga_slide, gx_lifted_table, gx_lifted_count, NULL);
@@ -152,7 +219,8 @@ static void pe_mapped(uint64_t base) {
 }
 static void find_pe(const char *macos_dir) {
     extern uint64_t a64_pe_preferred;
-    extern void (*a64_pe_mapped)(uint64_t);
+    extern void (*a64_pe_mapped)(uint64_t, uint64_t);
+    extern int (*a64_late_image)(uint64_t);
     char path[4200];
     snprintf(path, sizeof path, "%s/../Frameworks/GameAssembly.dll", macos_dir);
     FILE *f = fopen(path, "rb");
@@ -166,6 +234,7 @@ static void find_pe(const char *macos_dir) {
     memcpy(&pe_preferred, h + pe + 24 + 24, 8);      // PE32+ optional header: ImageBase
     a64_pe_preferred = pe_preferred;
     a64_pe_mapped = pe_mapped;
+    a64_late_image = late_image;
 }
 
 // The bridge's seh_restore_context(const CONTEXT *ctx): loads every register and continues at
@@ -317,9 +386,9 @@ int main(int argc, char **argv) {
     if (a64_x86_fp) { uint64_t cr; __asm__ volatile("mrs %0, fpcr" : "=r"(cr)); __asm__ volatile("msr fpcr, %0" :: "r"(cr | 2)); }
     install_crash_report();
     g_argc = argc, g_argv = argv;
-    // The game's Windows plugins (Wwise, ...) are x86 code that isn't lifted: the bridge gives
-    // them stand-ins instead of loading them (loader/plugins.c).
-    setenv("GLADE_NO_REAL_PLUGINS", "1", 0);
+    // The game's Windows plugins: Wwise's are lifted (akrun.py) when ak_images is linked in, and
+    // the bridge loads them for real; without it they get stand-ins (loader/plugins.c).
+    if (!&ak_image_count || !ak_image_count || getenv("GLADE_A64_NO_WWISE")) setenv("GLADE_NO_REAL_PLUGINS", "1", 0);
     char exe[4096];
     uint32_t n = sizeof exe;
     _NSGetExecutablePath(exe, &n);

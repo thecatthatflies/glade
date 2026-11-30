@@ -478,6 +478,21 @@ def lift_insn(va, mn, ops, next_va, labels, locked=False):
         mark = f"/*D:{int(tgt.group(1), 16) & (2**64 - 1):x}*/" if tgt else ""    # see resolve_direct
         return (f"{{ uint64_t t_ = {texpr}; r4_ -= 8; ST64(r4_, {absolute(next_va)}); {SPILL} "
                 f"{mark}rt_call(c, t_); {RELOAD} }}")
+    if mn == "leave":                        # mov rsp, rbp; pop rbp
+        return "r4_ = r5_; r5_ = LD64(r4_); r4_ += 8;"
+    # rcx-counted branches: no flags change. jrcxz/jecxz test rcx/ecx; loop* count rcx down.
+    rcx_branch = {"jrcxz": ("", "(r1_ == 0)"), "jecxz": ("", "((uint32_t)r1_ == 0)"),
+                  "loop": ("r1_ -= 1; ", "(r1_ != 0)"), "loope": ("r1_ -= 1; ", "(r1_ != 0 && CC_E)"),
+                  "loopne": ("r1_ -= 1; ", "(r1_ != 0 && !CC_E)")}
+    if mn in rcx_branch:
+        pre, cond = rcx_branch[mn]
+        t = re.match(r"0x([0-9a-f]+)", ops.strip())
+        if not t:
+            raise Unsupported(mn)
+        target = int(t.group(1), 16)
+        if target not in labels:
+            raise Unsupported(f"{mn} out of the function")
+        return f"{pre}if {cond} goto L_{target:x};"
     if mn == "jmp" or (mn.startswith("j") and mn[1:] in CONDS):
         t = re.match(r"0x([0-9a-f]+)", ops.strip())
         if not t:
@@ -1358,7 +1373,7 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
         msvc_switches = find_switches(insns, pe, start, end)
         for lo, hi in sorted(set(TABLES)):
             for a0, a1 in ranges:
-                if a0 < lo < a1:
+                if a0 <= lo < a1:                     # (a table can fill a piece from its start)
                     insns = [x for x in insns if not lo <= x[0] < a1] + (disassemble(dll, hi, a1) if hi < a1 else [])
                     insns.sort()
     # Where each instruction ends (the return address of a call): the next instruction in the same
@@ -1407,7 +1422,7 @@ def lift_function(dll, start, end, insns=None, pe=None, slide=None, image=None):
     if not targets <= labels:
         raise Unsupported("switch target between instructions")
     for va, mn, ops in insns:
-        if mn.startswith("j"):
+        if mn.startswith("j") or mn.startswith("loop"):
             t = re.match(r"0x([0-9a-f]+)", ops)
             if t:
                 targets.add(int(t.group(1), 16))

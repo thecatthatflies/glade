@@ -89,6 +89,10 @@ def main():
         bx = sorted(glob.glob(os.path.join(OUT, "bx", "*.o")))   # more of the bridge (a64extra.py --name bx)
         if bx and glob.glob(os.path.join(OUT, "bobj", "*.o")):
             objs += bx
+        ak = sorted(glob.glob(os.path.join(ROOT, "build/recomp/ak/obj", "*.o")))   # Wwise's DLLs (akrun.py)
+        if ak:
+            objs += ak
+            print(f"linking {len(ak)} objects of Wwise's DLLs", flush=True)
         gx = sorted(glob.glob(os.path.join(OUT, "gx", "*.o")))   # GameAssembly.dll's leaf functions (peextra.py)
         if gx:
             objs += gx
@@ -97,6 +101,7 @@ def main():
         link += ["-Wl,-stack_size,0x20000000"]
     weak = [f"-Wl,-U,_{n}_{k}" for n in ("extra", "extra2", "extra3", "extra4", "bx") for k in ("table", "count")]   # tables a64extra.py may add
     weak += [f"-Wl,-U,_{n}_lifted_{k}" for n in ("b", "g", "gx") for k in ("table", "count")]
+    weak += ["-Wl,-U,_ak_images", "-Wl,-U,_ak_image_count"]
     subprocess.run(["clang", "-arch", "arm64", *objs, "-lobjc", "-framework", "Foundation", *weak, *link, "-o", exe], check=True)
     if a.host:
         print(f"built {os.path.normpath(exe)}")
